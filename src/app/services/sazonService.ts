@@ -95,6 +95,8 @@ export interface ScaledRecipe {
   scaling?: ScalingKind | null; budgetKind?: BudgetKind;
   /** Broken recipe (deleted food): no portion follows, only the message. */
   unavailable?: boolean; message?: string;
+  /** New to the menu: leads its tab, newest first. */
+  menuTopAt?: string | null;
 }
 
 /** One off-menu food the client logged, as the server grouped it. */
@@ -333,6 +335,9 @@ export interface CoachRecipe {
   eligibleCategories?: SlotType[]; tags?: string[]; alcohol?: boolean;
   reviewFlags?: string[]; statedMacros?: Macros | null; variancePercent?: number | null;
   servingDefinition?: string | null; unquantifiedIngredients?: string[];
+  menuTopAt?: string | null; menuTab?: string | null; coachPersonal?: boolean;
+  publishWhenComplete?: boolean; publishBlockedReason?: string;
+  incompleteFoods?: Array<{ foodId: string; name: string; missing: string[] }>;
 }
 
 export interface CoachRecipeBody {

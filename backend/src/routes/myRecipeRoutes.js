@@ -10,7 +10,8 @@ const { GridFSBucket } = require('mongodb');
  * My Recipes + the logger's fast paths (base /api/v1/my-recipes).
  * Private to the client who saved them: same auth + tenant + entitlement
  * gate as /meals and /sazon, every query owner-scoped in the service, and
- * no route here can reach Diana's menu.
+ * no CLIENT route here can reach Diana's menu. The coach's own saves are
+ * the global menu record itself (Jake, 2026-12-13; service decides by role).
  */
 
 const handle = (fn) => async (req, res, next) => {

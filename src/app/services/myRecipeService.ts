@@ -24,6 +24,10 @@ export interface MyRecipe {
   totals: Macros & { fiber?: number };
   timesLogged: number;
   lastLoggedAt: string | null;
+  /** Coach only: this is the global menu record, not a private copy. */
+  global?: boolean; status?: 'draft' | 'published'; category?: SlotType;
+  menuTab?: string | null; menuTopAt?: string | null;
+  unpromoted?: boolean; promotionSkippedReason?: string;
 }
 
 export interface RecentFood {

@@ -3,6 +3,8 @@ const { foodLineItemSchema, nutritionSchema } = require('./schemas/foodSnapshot'
 
 /**
  * A client's OWN recipe, saved from the food logger (Jake 2026-12-10).
+ * The coach has no rows here any more (Jake 2026-12-13): her profile
+ * recipes are global CoachRecipes, and old coach rows are promoted once.
  *
  * Deliberately NOT the legacy Nutra Vida `Recipe` model (unused by the app,
  * servings/instructions/photos, client-trusted totals) and never a
@@ -34,6 +36,10 @@ const myRecipeSchema = new mongoose.Schema(
     // Fast paths: the recipes she actually reaches for come first.
     timesLogged: { type: Number, default: 0 },
     lastLoggedAt: { type: Date, default: null },
+    // Only ever set on a COACH-owned row the one-time promotion could not
+    // publish honestly (no stored category, unusable items): it stays here,
+    // flagged with the reason, instead of being guessed onto the menu.
+    promotionSkippedReason: { type: String, default: null },
   },
   { timestamps: true }
 );

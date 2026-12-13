@@ -211,7 +211,7 @@ maybe('screenshot: Diana\'s exact meal in one call, link + one question', async 
     ],
   }, { lookupExternal: mockLookup });
   assert.equal(out.created, true, JSON.stringify(out).slice(0, 800));
-  assert.equal(out.recipe.status, 'draft');
+  assert.equal(out.recipe.status, 'published'); // complete screenshot = menu at the top
   const src = Object.fromEntries(out.ingredients.map((i) => [i.name, i]));
   assert.equal(src['Chicken Breast'].source, 'app');
   assert.equal(src['Chicken Breast'].foodId, 'e-chicken'); // cooked, not raw
@@ -224,7 +224,7 @@ maybe('screenshot: Diana\'s exact meal in one call, link + one question', async 
   assert.ok(Math.abs(out.reconciliation.differences.calories) < 5, JSON.stringify(out.reconciliation));
   assert.equal(out.reconciliation.printedTotals.calories, 419);
   assert.match(out.photoUploadLink, /\/mcp\/photo-upload\//);
-  assert.match(out.oneQuestion, /one question/);
+  assert.match(out.oneQuestion, /No publish question needed/);
   const stored = await require('../src/models/CoachRecipe').findById(out.recipe.id).lean();
   assert.equal(stored.statedMacros.protein, 58);
   assert.equal(stored.statedMacros.source, 'meal screenshot');
@@ -270,8 +270,8 @@ maybe('by name: edit, publish, unpublish, ambiguity, delete draft', async () => 
 
   await ok('add_recipe', { recipe: { name: 'Egg Bowl', category: 'breakfast',
     ingredients: [{ name: 'Egg', amount: 2, tag: 'protein' }] } });
-  await ok('add_recipe', { recipe: { name: 'Egg Plate', category: 'breakfast',
-    ingredients: [{ name: 'Egg', amount: 3, tag: 'protein' }] } });
+  await ok('add_recipe', { publish: false, recipe: { name: 'Egg Plate', category: 'breakfast',
+    ingredients: [{ name: 'Egg', amount: 3, tag: 'protein' }] } }); // explicit draft
   const ambiguous = await call('get_recipe', { name: 'Egg' });
   assert.equal(ambiguous.isError, true);
   assert.equal(ambiguous.data.error.code, 'ambiguous');
@@ -293,6 +293,7 @@ maybe('inline incomplete food, then label completed and published', async () => 
   assert.equal((await call('publish_recipe', { name: 'Inline Bar Snack' })).isError, true);
   const fixed = await ok('update_food', { foodId, patch: { protein: 20, carbs: 15, fat: 6 } });
   assert.equal(fixed.completedLabel, true);
+  assert.equal(fixed.autoPublished?.[0]?.name, 'Inline Bar Snack'); // held-back dish publishes itself
   assert.equal((await ok('publish_recipe', { name: 'Inline Bar Snack' })).recipe.status, 'published');
 });
 
@@ -378,6 +379,7 @@ maybe('photo only: exact label found completes the food, 142g bag, one question'
   assert.deepEqual(out.ingredients[0].package, [{ netGrams: 142 }]); // photo text wins
   assert.equal(out.ingredients[0].computedCalories, 200); // 35 g of the mocked label
   assert.equal(out.recipe.macrosIncomplete, undefined);
-  assert.match(out.oneQuestion, /ONE question only.*35 g.*snack.*publish it once the photo is in/);
+  assert.equal(out.recipe.status, 'published');
+  assert.match(out.oneQuestion, /No publish question needed.*top of Snacks/);
   assert.match(out.photoUploadLink, /\/mcp\/photo-upload\//);
 });

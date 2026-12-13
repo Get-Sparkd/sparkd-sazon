@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { foodSnapshotSchema } = require('./schemas/foodSnapshot');
 
 /**
  * A recipe Diana (the coach) publishes for every client.
@@ -8,9 +9,14 @@ const mongoose = require('mongoose');
  * the coach's menu from her clients. Writes are coach-only (requireCoach);
  * clients only ever see status 'published'.
  *
- * Ingredients reference GetSparkdFood.gsId plus a base amount in that food's
- * servingUnit. Macros are always computed server-side from the food records
- * — totals are never hand-typed or stored here.
+ * Ingredients normally reference GetSparkdFood.gsId plus a base amount in
+ * that food's servingUnit, and macros are computed server-side from the
+ * food record. A recipe the coach saved from her own logger / My Recipes
+ * can also carry the exact food snapshot she saved (a USDA, daily-dataset,
+ * AI-estimate or quick-add food has no GetSparkdFood row): that snapshot is
+ * the ingredient's nutrition source, never a hand-typed recipe total, and
+ * no food is invented to hold it. Jake (2026-12-13): everything the coach
+ * creates lives in this one global record — there is no private coach copy.
  */
 const coachRecipeSchema = new mongoose.Schema(
   {
@@ -43,6 +49,9 @@ const coachRecipeSchema = new mongoose.Schema(
         conversion: { type: String, default: null },
         scaleBounds: { type: mongoose.Schema.Types.Mixed, default: null },
         purchaseFoodId: { type: String, default: null },
+        // Coach logger / My Recipes snapshot (see header). Absent for
+        // panel, MCP and book recipes, which use the food record alone.
+        snapshot: { type: foodSnapshotSchema, default: null },
       },
     ],
     // Lunch & Dinner book dishes: category stays the primary slot, this is
@@ -67,6 +76,25 @@ const coachRecipeSchema = new mongoose.Schema(
     // writes 10, 20, 30…; lunch and dinner share one tab, so one field is
     // enough). Null = never ordered: after ordered recipes, alphabetical.
     sortOrder: { type: Number, default: null },
+    // When this dish most recently joined the menu as a NEW dish (Jake,
+    // 2026-12-13: "all of her new things should go at the top"). Recipes
+    // carrying it lead their tab, newest first; null = the existing seeded
+    // / explicitly reordered menu, whose sortOrder is preserved below them.
+    // An explicit reorder_menu clears it for that tab (her order wins), and
+    // unpublishing clears it so a later publish is new again.
+    menuTopAt: { type: Date, default: null },
+    // Created through the coach's own profile paths (Menu > My Recipes,
+    // Save as my recipe from the logger) — the same global record, flagged
+    // only so those screens can list and edit it in place.
+    coachPersonal: { type: Boolean, default: false },
+    // Idempotent promotion of a pre-2026-12-13 private coach MyRecipe.
+    promotedFromMyRecipeId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    // Auto-publish was requested at creation but an ingredient label is
+    // still incomplete: publish (at the top) the moment it completes.
+    // False for an explicit draft, which stays a draft until she says so.
+    publishWhenComplete: { type: Boolean, default: false },
+    timesLogged: { type: Number, default: 0 },
+    lastLoggedAt: { type: Date, default: null },
     // Photo in GridFS, served via GET /sazon/recipes/:id/photo
     photoFileId: { type: mongoose.Schema.Types.ObjectId, default: null },
     photoContentType: { type: String, default: null },
@@ -85,6 +113,11 @@ coachRecipeSchema.index({ status: 1, eligibleCategories: 1 });
 coachRecipeSchema.index(
   { coachId: 1, externalId: 1 },
   { unique: true, partialFilterExpression: { externalId: { $type: 'string' } } }
+);
+
+coachRecipeSchema.index(
+  { promotedFromMyRecipeId: 1 },
+  { unique: true, partialFilterExpression: { promotedFromMyRecipeId: { $type: 'objectId' } } }
 );
 
 module.exports = mongoose.model('CoachRecipe', coachRecipeSchema);

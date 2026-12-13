@@ -255,9 +255,12 @@ async function createFood(coachId, args = {}) {
       const after = await GetSparkdFood.findOneAndUpdate(
         { gsId: existing.gsId }, { $set: set }, { new: true, runValidators: true }
       ).lean();
+      const autoPublished = await require('../services/sazon/sazonService')
+        .publishPendingRecipes({ 'ingredients.foodId': after.gsId }).catch(() => []);
       return {
         created: false, existing: true, completedLabel: true, food: presentFood(after),
-        note: `Label completed for "${after.gsId}" — recipes using it can be published now.`,
+        ...(autoPublished.length ? { autoPublished } : {}),
+        note: `Label completed for "${after.gsId}"${autoPublished.length ? ` — ${autoPublished.map((r) => `"${r.name}"`).join(', ')} went on everyone's menu automatically, at the top of its category` : ''}.`,
       };
     }
     const differences = labelDifferences(doc, existing)
@@ -387,6 +390,10 @@ async function updateFood({ foodId, patch = {}, confirmServingChange = false } =
   if (set.name !== undefined) { // catalog row carries a copy of the name
     await IngredientCatalog.updateOne({ foodId }, { $set: { name: after.name } });
   }
+  // A dish held back only by this label joins the menu at the top now.
+  const autoPublished = after.nutritionIncomplete ? []
+    : await require('../services/sazon/sazonService')
+      .publishPendingRecipes({ 'ingredients.foodId': foodId }).catch(() => []);
   const published = usage.recipes.filter((r) => r.status === 'published');
   return {
     food: presentFood(after),
@@ -394,10 +401,12 @@ async function updateFood({ foodId, patch = {}, confirmServingChange = false } =
     seeded: after.source !== COACH_SOURCE,
     warnings,
     affectedRecipes: usage.recipes,
+    ...(autoPublished.length ? { autoPublished } : {}),
     note: (usage.recipes.length
       ? `${usage.recipes.length} recipe(s) use this food${published.length ? `, ${published.length} on the menu` : ''}: `
         + 'their macros are computed from this record, so the correction is live for future picks. Days clients already planned keep their snapshot.'
       : 'No recipe uses this food yet.')
+      + (autoPublished.length ? ` ${autoPublished.map((r) => `"${r.name}"`).join(', ')} went on everyone's menu automatically, at the top of its category.` : '')
       + (servingChanged && usage.recipes.length ? ' The serving changed: check those recipe amounts still mean what Diana intended.' : ''),
   };
 }

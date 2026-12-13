@@ -4,7 +4,8 @@ import { Bookmark, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { CARD, EmptyCard, ErrorState, LoadingState, r0 } from './sazon';
 import { Button } from './ui/button';
-import { FoodSearch, MyRecipesSection, SaveRecipeDialog } from './log-food/MyRecipes';
+import { FoodSearch, MyRecipesSection, SaveRecipeDialog, announceSavedRecipe } from './log-food/MyRecipes';
+import { useAuth } from '../context/AuthContext';
 import { StagedMeal } from './log-food/StagedMeal';
 import {
   myRecipeService, sumMacros,
@@ -26,6 +27,8 @@ export function MyRecipesMenu({ date, slots, preferredSlotId }: {
   preferredSlotId: string | null;
 }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const coach = user?.role === 'coach';
   const [recipes, setRecipes] = useState<MyRecipe[]>([]);
   const [recents, setRecents] = useState<RecentFood[]>([]);
   const [loading, setLoading] = useState(true);
@@ -98,12 +101,25 @@ export function MyRecipesMenu({ date, slots, preferredSlotId }: {
   return (
     <div className="space-y-4">
       <section className="rounded-[24px] bg-[var(--sazon-taupe-soft)] border border-[var(--sazon-border)] p-5">
-        <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-burgundy)]">Yours only</p>
-        <h2 className="sazon-display text-[24px] text-[var(--sazon-espresso)] leading-tight mt-1">Your recipes, your amounts.</h2>
-        <p className="text-sm text-[var(--sazon-muted)] leading-relaxed mt-1">
-          Only on your profile — never on Diana's menu. Adding one counts it exactly as saved,
-          and your open meals adjust around it.
-        </p>
+        {coach ? (
+          <>
+            <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-burgundy)]">Your menu</p>
+            <h2 className="sazon-display text-[24px] text-[var(--sazon-espresso)] leading-tight mt-1">Recipes you add here go to everyone.</h2>
+            <p className="text-sm text-[var(--sazon-muted)] leading-relaxed mt-1">
+              A new recipe lands at the top of its category on everyone's menu,
+              portioned for each client. Editing one here edits the menu itself.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-burgundy)]">Yours only</p>
+            <h2 className="sazon-display text-[24px] text-[var(--sazon-espresso)] leading-tight mt-1">Your recipes, your amounts.</h2>
+            <p className="text-sm text-[var(--sazon-muted)] leading-relaxed mt-1">
+              Only on your profile — never on Diana's menu. Adding one counts it exactly as saved,
+              and your open meals adjust around it.
+            </p>
+          </>
+        )}
         {daySlots.length > 0 && (
           <div className="mt-3">
             <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-muted)] mb-2">Add to</p>
@@ -174,8 +190,8 @@ export function MyRecipesMenu({ date, slots, preferredSlotId }: {
         <SaveRecipeDialog open items={staged} mealType={(slot?.type ?? 'breakfast') as SlotType}
           onClose={() => setSaveOpen(false)}
           onSave={async (name, mealType, photo) => {
-            await myRecipeService.create(name, mealType, staged, photo);
-            toast.success(`Saved as “${name}” — yours only, one tap next time.`);
+            const saved = await myRecipeService.create(name, mealType, staged, photo);
+            announceSavedRecipe(saved, navigate, `Saved as “${name}” — yours only, one tap next time.`);
             setSaveOpen(false); setBuilding(false); setStaged([]);
             void load();
           }} />

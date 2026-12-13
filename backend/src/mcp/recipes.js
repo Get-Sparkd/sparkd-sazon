@@ -40,18 +40,12 @@ const TABS = {
 const tabForCategory = (c) =>
   Object.entries(TABS).find(([, t]) => t.categories.includes(c))?.[0] || null;
 
-// Same order the client menu serves (sazonService.getMenu): Diana's
-// sortOrder first, never-ordered recipes alphabetical after.
-const menuOrder = (a, b) =>
-  (a.sortOrder ?? Infinity) - (b.sortOrder ?? Infinity) || a.name.localeCompare(b.name);
+// Same order the client menu serves: new dishes first (newest first),
+// then Diana's seeded / explicitly reordered menu (sazonService.menuOrder).
+const menuOrder = sazon.menuOrder;
 
 /** Serialized recipe + MCP-only fields the app serializer does not carry. */
-async function incompleteFoods(ingredients) {
-  const foods = await GetSparkdFood.find({
-    gsId: { $in: (ingredients || []).map((i) => i.foodId) }, nutritionIncomplete: true,
-  }).lean();
-  return foods.map((f) => ({ foodId: f.gsId, name: f.name, missing: f.missingNutritionFields || [] }));
-}
+const incompleteFoods = (ingredients) => sazon.incompleteIngredients(ingredients || []);
 const incompleteWarnings = (list) => (list || []).map((f) =>
   `"${f.name}" has an incomplete label (missing ${f.missing.join(', ')}): macros shown are incomplete, nothing was estimated, and publishing is blocked until update_food completes it.`);
 
@@ -173,6 +167,16 @@ async function ingredientProblems(ingredients) {
   const problems = [];
   ingredients.forEach((ing, index) => {
     const food = byId.get(ing.foodId);
+    // A coach logger snapshot is its own nutrition source; no food row
+    // (or an inactive one) is not a problem for that ingredient.
+    if (ing.snapshot?.name && Number(ing.snapshot.servingSize) > 0) {
+      if (!Number.isFinite(Number(ing.amount)) || Number(ing.amount) <= 0) {
+        problems.push({ index, foodId: ing.foodId, field: `ingredients[${index}].amount`,
+          problem: `ingredients[${index}] "${ing.snapshot.name}" needs a positive amount (got ${ing.amount}).`,
+          fix: `Set amount in ${ing.snapshot.servingUnit}.` });
+      }
+      return;
+    }
     if (!food) {
       problems.push({
         index, foodId: ing.foodId, field: `ingredients[${index}].foodId`,
@@ -331,11 +335,14 @@ async function listRecipes({ status, category, query, limit = 100 } = {}) {
 }
 
 /**
- * Create a draft (never published). With an externalId this is idempotent:
- * a rerun returns the existing recipe unchanged instead of duplicating or
- * overwriting it — use update_recipe to change content on purpose.
+ * Create one recipe. Default (Jake, 2026-12-13): a complete dish is
+ * published at the top of its category; an incomplete label drafts it with
+ * the missing fields named and publishes it when the label completes.
+ * draft=true is the EXPLICIT draft (create_recipe_draft, publish=false, a
+ * partial recipe). With an externalId this is idempotent: a rerun returns
+ * the existing recipe unchanged — use update_recipe to change it on purpose.
  */
-async function createRecipeDraft(coachId, { recipe, externalId }) {
+async function createRecipe(coachId, { recipe, externalId, draft = false }) {
   if (externalId) {
     const existing = await CoachRecipe.findOne({ coachId, externalId }).lean();
     if (existing) return { created: false, existing: true, recipe: await present(existing) };
@@ -343,7 +350,7 @@ async function createRecipeDraft(coachId, { recipe, externalId }) {
   await assertIngredients(recipe.ingredients);
   let created;
   try {
-    created = await sazon.createCoachRecipe(coachId, { ...recipe, status: 'draft' });
+    created = await sazon.createCoachRecipe(coachId, { ...recipe, ...(draft ? { status: 'draft' } : {}) });
   } catch (err) {
     throw toToolError(err) || err;
   }
@@ -360,13 +367,21 @@ async function createRecipeDraft(coachId, { recipe, externalId }) {
       throw err;
     }
   }
+  const out = await present(await CoachRecipe.findById(created.id).lean());
   return {
     created: true,
-    recipe: await present(await CoachRecipe.findById(created.id).lean()),
-    warnings: recipeWarnings(recipe),
-    note: `Draft — clients cannot see it. Add a photo with ${PHOTO_TOOL} if wanted, then publish_recipe (or replace_recipe if it takes a live dish's place).`,
+    recipe: out,
+    warnings: [...recipeWarnings(recipe), ...incompleteWarnings(out.incompleteFoods)],
+    ...(created.publishBlockedReason ? { publishBlockedReason: created.publishBlockedReason } : {}),
+    note: out.status === 'published'
+      ? `On everyone's menu now, at the top of ${TABS[tabForCategory(out.category)].label}. Add a photo with ${PHOTO_TOOL} if Diana has one; unpublish_recipe takes it off.`
+      : created.publishBlockedReason
+        ? `${created.publishBlockedReason} Complete it with update_food — no separate publish step is needed.`
+        : `Draft — clients cannot see it. Add a photo with ${PHOTO_TOOL} if wanted, then publish_recipe (or replace_recipe if it takes a live dish's place).`,
   };
 }
+
+const createRecipeDraft = (coachId, args) => createRecipe(coachId, { ...args, draft: true });
 
 /**
  * Partial spec edit by id or name: any recipe field (serving, category,
@@ -412,9 +427,11 @@ async function updateRecipe(coachId, { recipeId, name, patch }) {
     recipe,
     ...(packageResults.length ? { packagesUpdated: packageResults.map((r) => ({ foodId: r.foodId, completeness: r.completeness })) } : {}),
     warnings: [...recipeWarnings(after), ...incompleteWarnings(recipe.incompleteFoods)],
-    note: before.status === 'published'
-      ? 'This recipe is ON the menu, so the edit is live for clients choosing it from now on. Days clients already planned keep their snapshot.'
-      : 'Draft updated; clients still cannot see it.',
+    note: after.status === 'published' && before.status !== 'published'
+      ? `That edit completed it, so it is on everyone's menu now, at the top of ${TABS[tabForCategory(after.category)].label}.`
+      : before.status === 'published'
+        ? 'This recipe is ON the menu, so the edit is live for clients choosing it from now on. Days clients already planned keep their snapshot.'
+        : 'Draft updated; clients still cannot see it.',
   };
 }
 
@@ -482,7 +499,10 @@ async function assertPublishable(raw) {
 
 async function setPublished(raw, published) {
   if (published) await assertPublishable(raw);
-  await CoachRecipe.updateOne({ _id: raw._id }, { $set: { status: published ? 'published' : 'draft' } });
+  await CoachRecipe.updateOne({ _id: raw._id }, { $set: published
+    ? { status: 'published', publishWhenComplete: false,
+        ...(raw.status === 'published' ? {} : { menuTopAt: sazon.nextMenuTopAt(), sortOrder: null }) }
+    : { status: 'draft', publishWhenComplete: false, menuTopAt: null } });
   return CoachRecipe.findById(raw._id).lean();
 }
 
@@ -493,7 +513,7 @@ async function publishRecipe({ recipeId, name }) {
     recipe: await present(after),
     wasAlreadyOnMenu: raw.status === 'published',
     warnings: recipeWarnings(after),
-    note: `On the ${TABS[tabForCategory(after.category)].label} menu now${sazon.photoUrlFor(after) ? '' : ` (no photo yet — add one with ${PHOTO_TOOL}; clients see the dish either way)`}.`,
+    note: `On the ${TABS[tabForCategory(after.category)].label} menu now${raw.status === 'published' ? '' : ', at the top'}${sazon.photoUrlFor(after) ? '' : ` (no photo yet — add one with ${PHOTO_TOOL}; clients see the dish either way)`}.`,
   };
 }
 
@@ -535,7 +555,8 @@ async function reorderMenu({ tab, recipeIds }) {
   const rest = published.filter((r) => !recipeIds.map(String).includes(String(r._id)));
   const ordered = [...listed, ...rest];
   await CoachRecipe.bulkWrite(ordered.map((r, i) => ({
-    updateOne: { filter: { _id: r._id }, update: { $set: { sortOrder: (i + 1) * 10 } } },
+    // Her explicit order wins over new-at-top for this tab, from now on.
+    updateOne: { filter: { _id: r._id }, update: { $set: { sortOrder: (i + 1) * 10, menuTopAt: null } } },
   })));
   return getMenu({ tab });
 }
@@ -588,11 +609,14 @@ async function updateMenu({ publishRecipeIds = [], unpublishRecipeIds = [], dryR
 }
 
 /**
- * Bulk import, draft-first and idempotent by externalId. Per-item results:
- * one bad recipe never blocks the rest, and a rerun creates no duplicates.
- * dryRun validates everything and writes nothing.
+ * Bulk import, idempotent by externalId. Complete dishes go straight on
+ * the menu (newest first, so the last in the batch leads its category);
+ * an incomplete label drafts that one dish with the missing fields named,
+ * and draft=true keeps a whole batch off the menu on purpose. Per-item
+ * results: one bad recipe never blocks the rest, a rerun creates no
+ * duplicates. dryRun validates everything and writes nothing.
  */
-async function importRecipes(coachId, { recipes, dryRun = false }) {
+async function importRecipes(coachId, { recipes, dryRun = false, draft = false }) {
   const results = [];
   for (const [index, item] of recipes.entries()) {
     try {
@@ -602,15 +626,20 @@ async function importRecipes(coachId, { recipes, dryRun = false }) {
           results.push({ index, externalId: item.externalId, status: 'existing', recipeId: String(existing._id), name: existing.name });
         } else {
           const v = await validateRecipe({ recipe: item.recipe });
-          results.push({ index, externalId: item.externalId, status: 'would_create_draft', name: item.recipe.name, baseMacros: v.baseMacros, warnings: v.warnings });
+          const incomplete = draft ? [] : await incompleteFoods(item.recipe.ingredients);
+          results.push({ index, externalId: item.externalId,
+            status: draft || incomplete.length ? 'would_create_draft' : 'would_publish',
+            name: item.recipe.name, baseMacros: v.baseMacros, warnings: v.warnings,
+            ...(incomplete.length ? { incompleteFoods: incomplete } : {}) });
         }
       } else {
-        const out = await createRecipeDraft(coachId, item);
+        const out = await createRecipe(coachId, { ...item, draft });
         results.push({
           index, externalId: item.externalId,
-          status: out.created ? 'created_draft' : 'existing',
+          status: !out.created ? 'existing' : out.recipe.status === 'published' ? 'created_published' : 'created_draft',
           recipeId: out.recipe.id, name: out.recipe.name,
           recipeStatus: out.recipe.status, baseMacros: out.recipe.macros,
+          ...(out.publishBlockedReason ? { publishBlockedReason: out.publishBlockedReason } : {}),
           ...(out.warnings ? { warnings: out.warnings } : {}),
         });
       }
@@ -620,20 +649,24 @@ async function importRecipes(coachId, { recipes, dryRun = false }) {
       results.push({ index, externalId: item.externalId, status: 'error', ...errorPayload(toolErr) });
     }
   }
-  const count = (s) => results.filter((r) => r.status === s).length;
+  const count = (st) => results.filter((r) => r.status === st).length;
   return {
     dryRun,
     summary: {
       total: results.length,
+      createdPublished: count('created_published'),
       createdDrafts: count('created_draft'),
+      wouldPublish: count('would_publish'),
       wouldCreateDrafts: count('would_create_draft'),
       existing: count('existing'),
       errors: count('error'),
     },
     results,
     note: dryRun
-      ? 'Nothing was written.'
-      : 'Everything imported is a DRAFT, invisible to clients. Review, then publish with update_menu (preview first) or publish_recipe.',
+      ? 'Nothing was written. Complete dishes would go straight on the menu at the top of their category unless draft=true.'
+      : draft
+        ? 'Everything imported is a DRAFT, invisible to clients, as asked. Publish with update_menu (preview first) or publish_recipe.'
+        : 'Complete dishes are on the menu now, newest first in their category. Any draft above names the incomplete label holding it back and publishes itself when that label completes.',
   };
 }
 
@@ -743,8 +776,10 @@ async function replaceRecipe({ newRecipeId, oldRecipeId, dryRun = true, keepMenu
       note: 'Nothing was applied because of the problems above — fix them and rerun, so the menu never half-changes.' };
   }
 
-  const newSet = { status: 'published', ...(carry ? { sortOrder: old.sortOrder } : {}) };
-  const oldSet = { status: 'draft', ...(carry ? { sortOrder: null } : {}) };
+  const newSet = { status: 'published', publishWhenComplete: false,
+    ...(carry ? { sortOrder: old.sortOrder, menuTopAt: null }
+      : next.status === 'published' ? {} : { menuTopAt: sazon.nextMenuTopAt(), sortOrder: null }) };
+  const oldSet = { status: 'draft', publishWhenComplete: false, menuTopAt: null, ...(carry ? { sortOrder: null } : {}) };
   // Status-guarded writes: a concurrent publish/unpublish loses cleanly
   // instead of being overwritten.
   const write = async (raw, set, session) => (await CoachRecipe.updateOne(
@@ -773,7 +808,7 @@ async function replaceRecipe({ newRecipeId, oldRecipeId, dryRun = true, keepMenu
     } catch (e) { secondError = e; }
     if (secondError) {
       const rolledBack = await CoachRecipe.updateOne(
-        { _id: next._id }, { $set: { status: next.status, sortOrder: next.sortOrder ?? null } }
+        { _id: next._id }, { $set: { status: next.status, sortOrder: next.sortOrder ?? null, menuTopAt: next.menuTopAt ?? null, publishWhenComplete: Boolean(next.publishWhenComplete) } }
       ).then((r) => r.matchedCount > 0).catch(() => false);
       if (!rolledBack) {
         throw new ToolError('partial_failure',
@@ -822,7 +857,8 @@ async function duplicateRecipe(coachId, { recipeId, recipeName, name }) {
   }
   const doc = {
     coachId, name: copyName, status: 'draft',
-    externalId: null, sortOrder: null,
+    externalId: null, sortOrder: null, menuTopAt: null, coachPersonal: false,
+    publishWhenComplete: false, promotedFromMyRecipeId: null,
     photoFileId: null, photoContentType: null, photoIsCoachUpload: null,
   };
   for (const field of ['description', 'category', 'prepTimeMinutes', 'cookTimeMinutes',
@@ -1081,14 +1117,16 @@ async function similarRecipes(name) {
 
 /**
  * The few-calls path Diana actually asks for: one recipe, ingredients by
- * foodId OR by name, created as a draft (published only when publish=true,
- * which means Diana explicitly said put it on the menu). Unresolved
+ * foodId OR by name. A complete dish goes straight on everyone's menu at
+ * the top of its category (Jake, 2026-12-13); publish=false is an explicit
+ * draft, and an incomplete label drafts it until the label completes.
+ * Unresolved
  * ingredients write NOTHING by default and come back with candidates and
  * the next tool per ingredient; allowPartial=true drafts what resolved and
  * never publishes a partial recipe. Returns server-computed macros,
  * warnings, grocery completeness and similar existing dishes.
  */
-async function addRecipe(coachId, { recipe, externalId, publish = false, allowPartial = false }) {
+async function addRecipe(coachId, { recipe, externalId, publish, allowPartial = false }) {
   if (!recipe?.ingredients?.length) {
     throw invalid('recipe.ingredients needs at least one ingredient ({foodId or name, amount, tag}).', { field: 'recipe.ingredients' });
   }
@@ -1109,7 +1147,7 @@ async function addRecipe(coachId, { recipe, externalId, publish = false, allowPa
     ...recipe,
     ingredients: resolved.map((r) => ({ foodId: r.foodId, amount: r.amount, tag: r.tag })),
   };
-  const out = await createRecipeDraft(coachId, { recipe: clean, externalId });
+  const out = await createRecipe(coachId, { recipe: clean, externalId, draft: publish === false || unresolved.length > 0 });
   if (!out.created) {
     return {
       created: false, existing: true, published: false, recipe: out.recipe,
@@ -1122,18 +1160,9 @@ async function addRecipe(coachId, { recipe, externalId, publish = false, allowPa
   const warnings = [...recipeWarnings(clean), ...incompleteWarnings(out.recipe.incompleteFoods),
     ...(unresolved.length ? [`Partial draft: ${unresolved.length} ingredient(s) were left out (${unresolved.map((u) => u.input.name || u.input.foodId).join(', ')}). Add them with update_recipe once resolved; a partial recipe is never published by add_recipe.`] : []),
     ...(similarNote ? [similarNote] : [])];
-  let recipeOut = out.recipe; let published = false; let publishError = null;
-  if (publish && !unresolved.length) {
-    try {
-      recipeOut = (await publishRecipe({ recipeId: out.recipe.id })).recipe;
-      published = true;
-    } catch (err) {
-      const toolErr = toToolError(err);
-      if (!toolErr) throw err;
-      publishError = errorPayload(toolErr).error;
-      warnings.push('The draft was created but publishing was refused — see publishError for the fix, then publish_recipe.');
-    }
-  }
+  const recipeOut = out.recipe;
+  const published = recipeOut.status === 'published';
+  const publishError = out.publishBlockedReason || null;
   return {
     created: true, published, recipe: recipeOut, baseMacros: recipeOut.macros,
     resolvedIngredients: resolved, unresolvedIngredients: unresolved, similarRecipes: similar,
@@ -1145,8 +1174,10 @@ async function addRecipe(coachId, { recipe, externalId, publish = false, allowPa
     warnings,
     ...(publishError ? { publishError } : {}),
     note: published
-      ? `On the ${TABS[tabForCategory(recipeOut.category)].label} menu now. Add a photo with ${PHOTO_TOOL} if Diana has one.`
-      : `Draft — clients cannot see it. Add a photo with ${PHOTO_TOOL} if wanted, then publish_recipe when Diana agrees${similar.some((x) => x.onMenu) ? ', or replace_recipe if it takes the similar live dish\'s place' : ''}.`,
+      ? `On everyone's menu now, at the top of ${TABS[tabForCategory(recipeOut.category)].label}. Add a photo with ${PHOTO_TOOL} if Diana has one${similar.some((x) => x.onMenu) ? '; a similar dish is also live — replace_recipe or unpublish_recipe if she only wants one' : ''}.`
+      : publishError
+        ? `${publishError} Complete it with update_food — no separate publish step is needed.`
+        : `Draft — clients cannot see it${unresolved.length ? ' because ingredients were left out; add them with update_recipe, then publish_recipe' : ', as asked; publish_recipe puts it on the menu'}. Add a photo with ${PHOTO_TOOL} if wanted.`,
   };
 }
 
@@ -1385,7 +1416,9 @@ async function addRecipeFromScreenshot(coachId, args = {}, deps = {}) {
   }
   recipeIngredients.forEach((i) => { i.tag = i.tag || 'fixed'; i._row.tag = i.tag; delete i._food; delete i._row; });
 
-  const out = await createRecipeDraft(coachId, {
+  const unresolvedLines = detail.filter((d) => d.source === 'unresolved');
+  const out = await createRecipe(coachId, {
+    draft: unresolvedLines.length > 0, // a dish missing a line is never auto-published
     recipe: {
       name, category,
       ...(args.description ? { description: args.description } : {}),
@@ -1444,16 +1477,17 @@ async function addRecipeFromScreenshot(coachId, args = {}, deps = {}) {
     warnings: [...(out.warnings || []).filter((w) => recipeIngredients.length > 1 || !/tagged ingredient/.test(w)),
       ...incompleteWarnings(recipe.incompleteFoods)],
     photoUploadLink,
-    oneQuestion: args.source === 'photo' && photoLine
-      ? (recipe.macrosIncomplete
-        ? `Ask Diana ONE question only, everything together: "${photoLine} and drafted it — lookup found no exact label, so it cannot publish until that is completed. Is the amount and category right?"`
-        : `Ask Diana ONE question only, everything together: "${photoLine} — publish it once the photo is in, or keep it a draft?"`)
-      : live
-        ? `Ask Diana one question: replace the live "${live.name}" with this, or publish it as a new dish?`
-        : 'Ask Diana one question: publish it once the photo is in, or keep it a draft?',
-    note: 'Draft saved in one call — do not ask Diana for any label. Send her photoUploadLink in one short line '
-      + '(tap, pick the recipe photo, done), mention any reconciliation flag plainly, then ask the oneQuestion. '
-      + 'Replace/publish only on her yes; an incomplete label blocks publishing until completed.',
+    oneQuestion: recipe.status === 'published'
+      ? `No publish question needed: it is on everyone's menu at the top of ${TABS[tabForCategory(recipe.category)].label}. Ask Diana only ${live ? `whether the similar live "${live.name}" should come off (unpublish_recipe), or both stay` : 'for the photo, if she has one'}.`
+      : args.source === 'photo' && photoLine
+        ? (recipe.macrosIncomplete
+          ? `Ask Diana ONE question only, everything together: "${photoLine} and drafted it — lookup found no exact label, so it cannot publish until that is completed. Is the amount and category right?"`
+          : `Ask Diana ONE question only, everything together: "${photoLine} — a line could not be resolved, so it is a draft until that is added. Is the amount and category right?"`)
+        : 'Ask Diana one question only, about the missing label or line named above; it publishes itself when an incomplete label completes, and a missing line needs update_recipe then publish_recipe.',
+    note: (recipe.status === 'published'
+      ? `On everyone's menu now, at the top of ${TABS[tabForCategory(recipe.category)].label} — do not ask Diana for any label or a publish yes. `
+      : 'Draft saved in one call, with the missing label or line named above — do not ask Diana for any label. ')
+      + 'Send her photoUploadLink in one short line (tap, pick the recipe photo, done), mention any reconciliation flag plainly, then ask the oneQuestion if there is one.',
   };
 }
 

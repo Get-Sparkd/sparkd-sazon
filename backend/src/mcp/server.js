@@ -39,6 +39,11 @@ Diana/Jake in the panel; say so plainly if asked, everything else is yours.
 
 ## Menus
 - A recipe is ON the menu when published; drafts are invisible to clients.
+- Everything Diana creates goes on the menu automatically, at the top of its
+  category (newest first), unless she explicitly asks for a draft or an
+  ingredient label is still incomplete. An incomplete dish names the missing
+  fields and publishes itself when update_food completes the label. Never
+  ask for a publish yes on a normal creation.
 - get_menu shows each tab in exact client order, drafts separated.
 - Removing a dish = unpublish_recipe / update_menu (kept as a draft, planned
   days keep their snapshot). Swapping a new dish in for a live one =
@@ -81,12 +86,13 @@ Diana/Jake in the panel; say so plainly if asked, everything else is yours.
 - Macros are always computed by the server from the food database. Never
   send totals; the schemas reject them.
 - Scalable ingredients move 0.25x-3x Diana's base amount.
-- Fastest path: add_recipe takes ingredients by foodId OR by name and drafts
-  the recipe in one call, returning anything unresolved (with candidates and
-  the next tool per ingredient) and similar existing dishes. For precise or
-  batch work: search_foods -> validate_recipe -> create_recipe_draft, or
-  import_recipes (draft-first, idempotent by externalId). duplicate_recipe
-  makes a safe draft copy of a live dish to rework.
+- Fastest path: add_recipe takes ingredients by foodId OR by name and puts a
+  complete recipe on the menu in one call (publish=false only when Diana
+  explicitly wants a draft), returning anything unresolved (with candidates
+  and the next tool per ingredient) and similar existing dishes. Batch work:
+  import_recipes (complete dishes publish, idempotent by externalId,
+  draft=true only on purpose). create_recipe_draft and duplicate_recipe are
+  the explicit draft tools.
 
 ## Photos
 Pick the path by where the image is:
@@ -114,7 +120,7 @@ when lookup or the screenshot can carry it. Photo only (bag + plate on a
 scale): read brand/product/flavor, package size, front-of-pack claims and
 the scale yourself; same one call with source="photo", packaged single
 item = snack. Do not interrogate Diana about anything readable in the
-photo; one question max, amount/category/publish together.
+photo; a complete dish is already on the menu at the top, so one question max and never a publish yes.
 
 ## Full workflow — "add this recipe" (photo, branded food, similar live dish)
 1. add_recipe with ingredients by name. Unmatched ingredient? search_foods
@@ -123,10 +129,9 @@ photo; one question max, amount/category/publish together.
    nothing (allowIncomplete keeps it moving). Ambiguous (raw/cooked, brands)? Ask her which, use that foodId.
 2. Photo: on her phone, create_recipe_photo_upload_link and send the link;
    a file you can reach, create_recipe_photo_upload_url + curl.
-3. Similar live dish flagged, and Diana wants this instead? replace_recipe
-   dryRun=true, show her the preview (new on, old off as a draft, position,
-   client impact), apply with dryRun=false only when she agrees. No similar
-   dish? publish_recipe when she says go. Confirm before anything goes live.
+3. The complete dish is already on the menu at the top of its category. A
+   similar live dish flagged, and Diana wants only one? unpublish_recipe the
+   old one, or replace_recipe (dryRun preview first) if position matters.
 
 ## Clients (read-only)
 - Summaries first (get_user_overview, list_clients), then one client
@@ -148,7 +153,7 @@ photo; one question max, amount/category/publish together.
    unmatched ingredients with search_foods / create_ingredient, asking Diana
    only for a label or a choice you cannot make for her.
 3. Upload each photo yourself (signed URL + curl by default).
-4. update_menu preview, then apply when she says go.`;
+4. They are on the menu already, newest first; tell her where they landed.`;
 
 
 const SCHEMA_DOC = {
@@ -168,7 +173,7 @@ const SCHEMA_DOC = {
     cookTimeMinutes: 'integer 0-1440, optional',
     instructions: 'string[], optional',
     ingredients: [{ foodId: 'from search_foods', amount: 'positive, in the food servingUnit', tag: 'protein|carb|fat|fixed' }],
-    notAccepted: ['macros/totals (server-computed)', 'status (draft-first, publish/replace separately)', 'photo fields on the recipe (use the photo tools: create_recipe_photo_upload_url, upload_recipe_photo_from_url, upload_recipe_photo_base64)'],
+    notAccepted: ['macros/totals (server-computed)', 'status (complete creations publish at the top automatically; explicit draft tools exist)', 'photo fields on the recipe (use the photo tools: create_recipe_photo_upload_url, upload_recipe_photo_from_url, upload_recipe_photo_base64)'],
     byName: 'add_recipe also accepts ingredients as {name, amount, unit?, tag} and resolves them; unresolved ones come back with candidates and the next tool',
   },
   food: {
@@ -213,7 +218,7 @@ const recipeFields = {
   ingredients: z.array(ingredient).min(1).max(50),
 };
 const recipeSchema = z.strictObject(recipeFields)
-  .describe('No macros, status or photo fields — macros are server-computed, recipes start as drafts, photos use the photo tools (create_recipe_photo_upload_url etc.).');
+  .describe('No macros, status or photo fields — macros are server-computed, complete creations publish at the top automatically, photos use the photo tools (create_recipe_photo_upload_url etc.).');
 const targets = z.strictObject({
   calories: z.number().positive(), protein: z.number().positive(),
   carbs: z.number().positive(), fat: z.number().positive(),
@@ -343,14 +348,14 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
         + 'ONCE with the lines exactly as shown ({name, brand, amount, unit, calories}) and the printed totals. '
         + 'The server matches app foods, looks up branded labels, creates what is missing, flags any variance or '
         + 'incomplete label instead of stopping, and returns a photo upload link. Send her that link in one short '
-        + 'line, then ask its oneQuestion (replace the similar live dish, or publish?). Never ask her for a label '
+        + 'line, then ask its oneQuestion only if there is one (a complete dish is already on the menu at the top). Never ask her for a label '
         + 'when lookup or the screenshot can carry it. Photo only (a bag and a plate on a scale): read the brand, '
         + 'product and flavor, package size (packageQuantity, e.g. "5 oz (142 g)"), front-of-pack claims '
         + '(labelClaims) and the scale reading yourself, then the same ONE call with source="photo" — a packaged '
         + 'single item is a snack, scale amount in grams. Do not interrogate Diana about anything readable in the '
         + 'photo, and do not ask for the back label first: the server looks the product up, drafts it incomplete '
         + 'if no exact label exists (a close flavor/brand is never substituted), and returns the photo link plus '
-        + 'ONE question covering amount, category and publish together. Ask only that.\n'
+        + 'one question only if something is missing. A complete dish publishes at the top automatically.\n'
         + 'Other recipes: add_recipe by ingredient name, missing foods inline as the ingredient\'s food. For a '
         + 'branded food not in the app, lookup_branded_food first (barcode or brand+name) and show the match for a '
         + 'quick yes; only ask Diana for label values/photo if truly not found, and if she only knows calories use '
@@ -359,8 +364,9 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
         + 'Tag the main protein/carb/fat; counts like a bun are fixed. Recipe macros are server-computed — never send totals.\n'
         + 'Edit by name: update_recipe / publish_recipe / unpublish_recipe / delete_draft_recipe / photo tools '
         + 'all take name instead of recipeId; ambiguity comes back as a short list. Partial edits cover serving, '
-        + 'category, instructions, times, ingredients and store packs. Recipes are draft-first always: confirm before '
-        + 'publishing, replace_recipe and update_menu preview first (dryRun), old dishes stay drafts, planned days '
+        + 'category, instructions, times, ingredients and store packs. Complete creations go on the menu '
+        + 'automatically at the top of their category (explicit drafts and incomplete labels excepted); '
+        + 'replace_recipe and update_menu still preview first (dryRun), old dishes stay drafts, planned days '
         + 'keep snapshots. Packages only when actually known.\n'
         + 'Photos: Diana is usually on her phone — create_recipe_photo_upload_link and send her the link (tap, '
         + 'pick photo, done; iPhone HEIC fine). Curl (create_recipe_photo_upload_url), public https URL and small '
@@ -463,7 +469,7 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   tool('create_recipe_draft', 'write', {
     title: 'Create a recipe draft',
-    description: 'Create ONE draft, invisible to clients. Optional externalId makes it idempotent (a rerun returns the existing recipe unchanged). Publish separately.',
+    description: 'Create ONE EXPLICIT draft, invisible to clients — only when Diana asks for a draft (add_recipe publishes a complete dish automatically). Optional externalId makes it idempotent.',
     inputSchema: { recipe: recipeSchema, externalId: externalId.optional() },
   }, (a) => recipes.createRecipeDraft(auth.coachId, a));
 
@@ -489,7 +495,7 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   tool('publish_recipe', 'write', {
     title: 'Put a dish on the menu',
-    description: 'Publish one recipe after re-validating its foods. Explicit and separate from creating it.',
+    description: 'Publish a draft after re-validating its foods, at the top of its category. Normal complete creations are already published.',
     inputSchema: { ...recipeRef },
   }, (a) => recipes.publishRecipe(a));
 
@@ -501,7 +507,7 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   tool('reorder_menu', 'write', {
     title: 'Reorder a menu tab',
-    description: 'Set client order for one tab. Listed published recipes go first in the given order; unlisted ones keep their relative order after. Returns the tab as clients now see it.',
+    description: 'Set client order for one tab, overriding new-at-top for that tab. Listed published recipes go first in the given order; unlisted ones keep their relative order after. Returns the tab as clients now see it.',
     inputSchema: { tab, recipeIds: z.array(id('Published recipe id in this tab')).min(1).max(200) },
   }, (a) => recipes.reorderMenu(a));
 
@@ -517,10 +523,11 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   tool('import_recipes', 'write', {
     title: 'Import a batch of recipes',
-    description: 'Bulk import as DRAFTS, idempotent by externalId, per-item success/error (one bad recipe never blocks the rest, a rerun creates no duplicates and overwrites nothing). dryRun=true validates and writes nothing.',
+    description: 'Bulk import, idempotent by externalId, per-item success/error. Complete dishes go straight on the menu, newest first; an incomplete label drafts that dish until completed; draft=true keeps the batch off the menu on purpose. dryRun=true validates and writes nothing.',
     inputSchema: {
       recipes: z.array(z.strictObject({ externalId, recipe: recipeSchema })).min(1).max(50),
       dryRun: z.boolean().default(false),
+      draft: z.boolean().default(false).describe('True only when Diana explicitly wants the batch kept as drafts'),
     },
   }, (a) => recipes.importRecipes(auth.coachId, a));
 
@@ -582,10 +589,10 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   tool('add_recipe', 'write', {
     title: 'Add a recipe by ingredient name or foodId',
-    description: 'Add a recipe draft in one call: ingredients by foodId, name, or inline food label for missing items (pack included). Unresolved items come back with candidates and the next step; similar dishes flagged. publish=true only on Diana\'s explicit go.',
+    description: 'Add a recipe in one call: ingredients by foodId, name, or inline food label for missing items (pack included). A complete dish goes straight on everyone\'s menu at the top of its category; publish=false only for an explicit draft; an incomplete label drafts it until completed. Unresolved items come back with candidates; similar dishes flagged.',
     inputSchema: {
       recipe: addRecipeSchema, externalId: externalId.optional(),
-      publish: z.boolean().default(false), allowPartial: z.boolean().default(false),
+      publish: z.boolean().optional().describe('Leave out for the automatic menu publish; false only when Diana explicitly wants a draft'), allowPartial: z.boolean().default(false),
     },
   }, (a) => recipes.addRecipe(auth.coachId, a));
 
@@ -659,7 +666,7 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   tool('add_recipe_from_screenshot', 'write', {
     title: 'Add a recipe from a meal screenshot',
-    description: 'ONE call when Diana sends a tracker screenshot OR just a product/plate photo (read brand, product, flavor, package size, front-of-pack claims and the scale yourself; source="photo", packaged single item = snack): lines exactly as shown plus printed totals. Server matches app foods, looks up branded labels, creates missing foods/packs, keeps item calories, flags variance or incomplete macros instead of stopping, drafts the recipe and returns a photo upload link plus one question to ask her. Never ask for a label first.',
+    description: 'ONE call when Diana sends a tracker screenshot OR just a product/plate photo (read brand, product, flavor, package size, front-of-pack claims and the scale yourself; source="photo", packaged single item = snack): lines exactly as shown plus printed totals. Server matches app foods, looks up branded labels, creates missing foods/packs, keeps item calories, flags variance or incomplete macros instead of stopping, puts a complete dish on the menu at the top (incomplete or missing-line dishes draft honestly) and returns a photo upload link. Never ask for a label first.',
     inputSchema: {
       name: z.string().trim().min(1).max(120).describe('Dish name (from Diana or the photo, e.g. "Korean BBQ Chicken Sliders")'),
       category,
@@ -837,12 +844,12 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
 
   prompt('import_recipe_batch', {
     title: 'Import a batch of recipes',
-    description: 'Draft-first batch import with a dry run.',
+    description: 'Batch import with a dry run; drafts only when asked.',
   }, 'I am going to paste recipes. For each one: pick the category, resolve every ingredient with '
     + 'search_foods (a missing food: ask me for the label, then create_ingredient — never estimate '
     + 'macros), tag the main protein/carb/fat and mark the rest fixed, and give it a stable '
     + 'externalId. Run import_recipes with dryRun=true first and show me server-computed macros, '
-    + 'warnings and any ingredient you could not match. After I approve, import for real (drafts only) '
+    + 'warnings and any ingredient you could not match. After I approve, import for real with draft=true '
     + 'upload any photos I gave you yourself (signed URL + curl by default), and do not publish ' + 'anything until I say so.');
 
   prompt('weekly_client_check', {

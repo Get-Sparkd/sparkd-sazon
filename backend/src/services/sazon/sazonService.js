@@ -33,6 +33,34 @@ const inCategories = (categories) => ({ $or: [
   { category: { $in: categories }, $or: [{ eligibleCategories: { $size: 0 } }, { eligibleCategories: { $exists: false } }] },
 ] });
 
+/** Client menu order (Jake, 2026-12-13): dishes that newly joined the
+ * menu lead their tab, newest first; everything else keeps Diana's
+ * sortOrder (the seeded book order, or her explicit reorder), then
+ * alphabetical. ONE comparator for the menu, planner and MCP. */
+function menuOrder(a, b) {
+  const at = a.menuTopAt ? new Date(a.menuTopAt).getTime() : null;
+  const bt = b.menuTopAt ? new Date(b.menuTopAt).getTime() : null;
+  if (at !== null || bt !== null) {
+    if (at === null) return 1;
+    if (bt === null) return -1;
+    if (at !== bt) return bt - at;
+  }
+  return (a.sortOrder ?? Infinity) - (b.sortOrder ?? Infinity)
+    || String(a.name).localeCompare(String(b.name));
+}
+
+// Strictly increasing within a process, so recipes created in the same
+// millisecond (a batch import) still order newest first.
+let lastMenuTopMs = 0;
+function nextMenuTopAt() {
+  lastMenuTopMs = Math.max(Date.now(), lastMenuTopMs + 1);
+  return new Date(lastMenuTopMs);
+}
+
+const MENU_TABS_BY_CATEGORY = {
+  breakfast: 'breakfasts', lunch: 'lunch_dinners', dinner: 'lunch_dinners', snack: 'snacks',
+};
+
 function httpError(statusCode, message) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -298,7 +326,13 @@ async function loadDay(userId, tenantId, date, setup) {
   const mine = myIds.length
     ? await MyRecipe.find({ _id: { $in: myIds }, userId, tenantId }).select('name photoFileId').lean()
     : [];
-  const myById = new Map(mine.map((r) => [String(r._id), r]));
+  // The coach's profile recipes are global CoachRecipes (2026-12-13); a
+  // log of one resolves the same way, scoped to the coach who logged it.
+  const coachMine = myIds.length
+    ? await CoachRecipe.find({ _id: { $in: myIds }, coachId: userId, coachPersonal: true })
+      .select('name photoFileId photoIsCoachUpload externalId coachPersonal').lean()
+    : [];
+  const myById = new Map([...mine, ...coachMine].map((r) => [String(r._id), r]));
   const loggedMeals = meals.map((m) => {
     const own = m.myRecipeId ? myById.get(String(m.myRecipeId)) : null;
     return {
@@ -309,7 +343,8 @@ async function loadDay(userId, tenantId, date, setup) {
       macros: mealMacros(m),
       myRecipeId: own ? String(own._id) : null,
       myRecipeName: own ? own.name : null,
-      photoUrl: own?.photoFileId ? `/my-recipes/${own._id}/photo?v=${own.photoFileId}` : null,
+      photoUrl: own?.coachPersonal ? photoUrlFor(own)
+        : own?.photoFileId ? `/my-recipes/${own._id}/photo?v=${own.photoFileId}` : null,
     };
   });
   return { plan, selections, loggedMeals, setup: daySetup, currentSetup: setup };
@@ -521,10 +556,26 @@ async function foodsById(foodIds) {
   return new Map(foods.map((f) => [f.gsId, f]));
 }
 
-/** Base ingredients with macros computed from the food records, never typed. */
+/** The nutrition source for one ingredient: the live food record when it
+ * exists, is complete and still measures the amount the way the recipe
+ * was written; otherwise the exact snapshot the coach saved from her
+ * logger (USDA / daily-dataset / AI / quick-add foods have no food row,
+ * and a later serving change must not silently rescale her dish). */
+function ingredientFood(ing, foodMap) {
+  const food = foodMap.get(ing.foodId);
+  const snap = ing.snapshot?.name && Number(ing.snapshot.servingSize) > 0 ? ing.snapshot : null;
+  if (food && !food.nutritionIncomplete
+      && (!snap || (String(food.servingUnit) === String(snap.servingUnit)
+        && Number(food.servingSize) === Number(snap.servingSize)))) return food;
+  if (snap) return { ...snap, gsId: ing.foodId };
+  return food || null;
+}
+
+/** Base ingredients with macros computed from the food records (or the
+ * coach's saved snapshot), never typed totals. */
 function baseIngredients(ingredients, foodMap) {
   return (ingredients || []).map((ing) => {
-    const food = foodMap.get(ing.foodId);
+    const food = ingredientFood(ing, foodMap);
     if (!food) throw httpError(400, `Unknown foodId ${ing.foodId}`);
     const amount = Number(ing.amount);
     if (!Number.isFinite(amount) || amount <= 0) throw httpError(400, `Ingredient ${ing.foodId} needs a positive amount`);
@@ -571,6 +622,10 @@ async function serializeCoachRecipe(recipe) {
     source: recipe.source || null, sourceIngredients: recipe.sourceIngredients || [],
     unquantifiedIngredients: unquantifiedFor(recipe, base), reviewFlags: recipe.reviewFlags || [],
     externalId: recipe.externalId || null,
+    menuTopAt: recipe.menuTopAt || null,
+    menuTab: MENU_TABS_BY_CATEGORY[recipe.category] || null,
+    coachPersonal: Boolean(recipe.coachPersonal),
+    publishWhenComplete: Boolean(recipe.publishWhenComplete),
     createdAt: recipe.createdAt,
     updatedAt: recipe.updatedAt,
   };
@@ -602,6 +657,7 @@ function serializeScaled(recipe, scaled, base, opts = {}) {
     name: recipe.name,
     description: recipe.description || '',
     category: recipe.category,
+    menuTopAt: recipe.menuTopAt || null,
     photoUrl: recipe._id ? photoUrlFor(recipe) : null,
     prepTimeMinutes: recipe.prepTimeMinutes || 0,
     cookTimeMinutes: recipe.cookTimeMinutes || 0,
@@ -764,6 +820,41 @@ async function assertFoodsExist(ingredients) {
   baseIngredients(ingredients, await foodsById(ingredients.map((i) => i.foodId)));
 }
 
+/** Ingredient labels still missing nutrition, named field by field. A
+ * saved snapshot is complete by construction (the logger validated it),
+ * so only bare food-record ingredients can block a publish. */
+async function incompleteIngredients(ingredients = []) {
+  const bare = ingredients.filter((i) => !i.snapshot?.name);
+  if (!bare.length) return [];
+  const foods = await GetSparkdFood.find({
+    gsId: { $in: bare.map((i) => i.foodId) }, nutritionIncomplete: true,
+  }).lean();
+  return foods.map((f) => ({ foodId: f.gsId, name: f.name, missing: f.missingNutritionFields || [] }));
+}
+const incompleteText = (list) => list
+  .map((f) => `"${f.name}" is missing ${(f.missing || []).join(', ') || 'nutrition'}`).join('; ');
+
+/** A dish held back only by an incomplete label goes on the menu, at the
+ * top, the moment the label completes. Explicit drafts never carry
+ * publishWhenComplete, so they are untouched. Returns what published. */
+async function publishPendingRecipes(filter = {}) {
+  const pending = await CoachRecipe.find({ status: 'draft', publishWhenComplete: true, ...filter }).lean();
+  const published = [];
+  for (const recipe of pending) {
+    try {
+      await assertFoodsExist(recipe.ingredients);
+      if (!recipe.ingredients?.length || (await incompleteIngredients(recipe.ingredients)).length) continue;
+    } catch (_) { continue; }
+    const after = await CoachRecipe.findOneAndUpdate(
+      { _id: recipe._id, status: 'draft', publishWhenComplete: true },
+      { $set: { status: 'published', publishWhenComplete: false, menuTopAt: nextMenuTopAt(), sortOrder: null } },
+      { new: true }
+    ).lean();
+    if (after) published.push({ id: String(after._id), name: after.name, category: after.category });
+  }
+  return published;
+}
+
 function recipeByIdQuery(id) {
   if (!mongoose.isValidObjectId(id)) throw httpError(404, 'Recipe not found');
   return { _id: id };
@@ -803,10 +894,9 @@ async function getMenu(userId, tenantId, { tab, date: dateInput, slotId }) {
   const recipes = await CoachRecipe.find({ status: 'published', ...inCategories(TABS[tab].categories) })
     .sort({ name: 1 })
     .lean();
-  // Diana's menu order (MCP reorder_menu) wins; never-ordered recipes keep
-  // the alphabetical tail. The best-fit badge is still computed from fit.
-  recipes.sort((a, b) =>
-    (a.sortOrder ?? Infinity) - (b.sortOrder ?? Infinity) || a.name.localeCompare(b.name));
+  // New dishes first (newest first), then Diana's seeded / reordered
+  // menu. The best-fit badge is still computed from fit alone.
+  recipes.sort(menuOrder);
   // A resolved slot — chosen explicitly OR the day's next open one — only
   // offers recipes that can fill it (a lunch-only dish is not dinner, even
   // when dinner is simply the slot that happened to be open). Browsing
@@ -954,12 +1044,16 @@ function brokenCoachRecipe(r, err) {
     statedMacros: r.statedMacros || null, variancePercent: r.variancePercent ?? null,
     source: r.source || null, sourceIngredients: r.sourceIngredients || [],
     unquantifiedIngredients: r.unquantifiedIngredients || [], reviewFlags: r.reviewFlags || [],
-    externalId: r.externalId || null, createdAt: r.createdAt, updatedAt: r.updatedAt,
+    externalId: r.externalId || null, menuTopAt: r.menuTopAt || null,
+    menuTab: MENU_TABS_BY_CATEGORY[r.category] || null,
+    coachPersonal: Boolean(r.coachPersonal), publishWhenComplete: Boolean(r.publishWhenComplete),
+    createdAt: r.createdAt, updatedAt: r.updatedAt,
   };
 }
 
 async function listCoachRecipes() {
-  const recipes = await CoachRecipe.find({}).sort({ category: 1, name: 1 }).lean();
+  const recipes = (await CoachRecipe.find({}).lean())
+    .sort((a, b) => a.category.localeCompare(b.category) || menuOrder(a, b));
   const out = [];
   for (const r of recipes) {
     try { out.push(await serializeCoachRecipe(r)); }
@@ -974,17 +1068,35 @@ async function getCoachRecipe(id) {
   return recipe;
 }
 
+/**
+ * Create a coach recipe (Jake, 2026-12-13): a complete dish goes straight
+ * onto everyone's menu, at the top of its category — panel, MCP and
+ * profile paths all land here or in the same model. The only drafts are
+ * an EXPLICIT status:'draft' (the panel's "Save as draft instead", MCP
+ * create_recipe_draft / duplicate / publish=false) and a dish whose
+ * ingredient label is still incomplete, which names the missing fields
+ * and publishes itself when the label completes. No accidental silo.
+ */
 async function createCoachRecipe(coachId, body) {
   const data = validateRecipeBody(body);
-  // Draft-first, always: a create body cannot publish itself. Publishing
-  // is the explicit publish step, which re-validates the foods.
-  data.status = 'draft';
+  const explicitDraft = data.status === 'draft';
   if (data.eligibleCategories && !data.eligibleCategories.includes(data.category)) {
     data.eligibleCategories = [data.category, ...data.eligibleCategories];
   }
   await assertFoodsExist(data.ingredients);
+  const incomplete = explicitDraft ? [] : await incompleteIngredients(data.ingredients);
+  data.status = explicitDraft || incomplete.length ? 'draft' : 'published';
+  data.publishWhenComplete = Boolean(incomplete.length);
+  data.menuTopAt = data.status === 'published' ? nextMenuTopAt() : null;
+  data.sortOrder = null;
   const recipe = await CoachRecipe.create({ ...data, coachId });
-  return serializeCoachRecipe(recipe.toObject());
+  return {
+    ...(await serializeCoachRecipe(recipe.toObject())),
+    ...(incomplete.length ? {
+      incompleteFoods: incomplete,
+      publishBlockedReason: `Saved as a draft for now: ${incompleteText(incomplete)}. It goes on the menu automatically when the label is complete.`,
+    } : {}),
+  };
 }
 
 const PROVENANCE = ['originalText', 'writtenQuantity', 'writtenUnit', 'normalizedAmount',
@@ -994,8 +1106,7 @@ const PROVENANCE = ['originalText', 'writtenQuantity', 'writtenUnit', 'normalize
 async function updateCoachRecipe(id, body) {
   const existing = await getCoachRecipe(id);
   const data = validateRecipeBody(body, { partial: true });
-  delete data.status; // status moves only through publish/unpublish
-  await assertFoodsExist(data.ingredients);
+  delete data.status; // status moves only through publish/unpublish/auto-complete
   const category = data.category || existing.category;
   if (data.eligibleCategories) {
     if (!data.eligibleCategories.includes(category)) {
@@ -1019,13 +1130,32 @@ async function updateCoachRecipe(id, body) {
       const i = prior.findIndex((p) => p.foodId === ing.foodId);
       if (i < 0) return ing;
       const [old] = prior.splice(i, 1);
-      const keep = ing.amount === old.amount ? PROVENANCE
-        : ['originalText', 'prepNote', 'optional', 'substitution', 'scaleBounds', 'purchaseFoodId'];
+      // A logger snapshot always survives: it may be the ingredient's
+      // only nutrition source, and the panel only sends foodId/amount/tag.
+      const keep = ing.amount === old.amount ? [...PROVENANCE, 'snapshot']
+        : ['originalText', 'prepNote', 'optional', 'substitution', 'scaleBounds', 'purchaseFoodId', 'snapshot'];
       return { ...Object.fromEntries(keep.filter((k) => old[k] !== undefined).map((k) => [k, old[k]])), ...ing };
     });
   }
+  await assertFoodsExist(data.ingredients);
+  if (existing.status === 'published' && data.ingredients) {
+    const incomplete = await incompleteIngredients(data.ingredients);
+    if (incomplete.length) {
+      throw httpError(400, `This dish is on the menu, so that edit was not saved: ${incompleteText(incomplete)}. Complete the label first, or take the dish off the menu.`);
+    }
+  }
+  if (existing.status === 'published' && data.category && data.category !== existing.category) {
+    // New to that category, so it leads it; the old tab's position is gone.
+    data.menuTopAt = nextMenuTopAt(); data.sortOrder = null;
+  }
   const recipe = await CoachRecipe.findOneAndUpdate(recipeByIdQuery(id), { $set: data }, { new: true, runValidators: true }).lean();
   if (!recipe) throw httpError(404, 'Recipe not found');
+  // An edit that completes a held-back dish (a real food swapped in) puts
+  // it on the menu at the top, exactly as a completed label does.
+  if (recipe.status === 'draft' && recipe.publishWhenComplete) {
+    await publishPendingRecipes({ _id: recipe._id });
+    return serializeCoachRecipe(await getCoachRecipe(id));
+  }
   return serializeCoachRecipe(recipe);
 }
 
@@ -1038,16 +1168,20 @@ async function setCoachRecipePublished(id, published) {
     await assertFoodsExist(existing.ingredients);
     // A draft food with an incomplete label (MCP allowIncomplete) has
     // placeholder zeros; no publish path may put those in front of clients.
-    const incomplete = await GetSparkdFood.find({
-      gsId: { $in: existing.ingredients.map((i) => i.foodId) }, nutritionIncomplete: true,
-    }).lean();
+    const incomplete = await incompleteIngredients(existing.ingredients);
     if (incomplete.length) {
-      throw httpError(400, `Cannot publish yet: ${incomplete.map((f) => `"${f.name}" is missing ${(f.missingNutritionFields || []).join(', ')}`).join('; ')}. Complete the label first.`);
+      throw httpError(400, `Cannot publish yet: ${incompleteText(incomplete)}. Complete the label first.`);
     }
   }
   const recipe = await CoachRecipe.findOneAndUpdate(
     recipeByIdQuery(id),
-    { $set: { status: published ? 'published' : 'draft' } },
+    { $set: published
+      // Joining the menu is new, so it leads its category; already on the
+      // menu keeps the place it has. Coming off clears both, so a later
+      // publish is new again rather than resuming a stale position.
+      ? { status: 'published', publishWhenComplete: false,
+          ...(existing.status === 'published' ? {} : { menuTopAt: nextMenuTopAt(), sortOrder: null }) }
+      : { status: 'draft', publishWhenComplete: false, menuTopAt: null } },
     { new: true }
   ).lean();
   return serializeCoachRecipe(recipe);
@@ -1256,6 +1390,7 @@ module.exports = {
   recipeByIdQuery,
   // Shared with planner.js (same engine, same food records)
   requireSetup, foodsById, baseIngredients, scaledRecipe, photoUrlFor, eligibleOf, inCategories,
+  menuOrder, nextMenuTopAt, incompleteIngredients, publishPendingRecipes, ingredientFood, MENU_TABS_BY_CATEGORY,
   // DB-free joint solves, shared with planner.js and the audit measurement
   jointScaledRecipes, jointScaleDay, unquantifiedFor, suggestionsForDay,
 };

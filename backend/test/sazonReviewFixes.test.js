@@ -210,7 +210,7 @@ maybe('validation: real dates, ceilings, profile, meals, slots', async () => {
     body: { description: 'two eggs', mealType: 'breakfast' } })).status, 503);
 });
 
-maybe('coach: draft-first, publish validates, broken skipped+flagged, edits', async () => {
+maybe('coach: complete publishes, publish validates, broken skipped+flagged, edits', async () => {
   const make = async (body) => {
     const r = await call('POST', '/sazon/coach/recipes', { token: coachToken,
       body: { instructions: ['Cook'], ingredients: ING, ...body } });
@@ -219,7 +219,7 @@ maybe('coach: draft-first, publish validates, broken skipped+flagged, edits', as
   };
   const dual = await make({ name: 'Dual Bowl', category: 'lunch',
     eligibleCategories: ['lunch', 'dinner'], status: 'published' });
-  assert.equal(dual.status, 'draft'); // a create body cannot publish itself
+  assert.equal(dual.status, 'published'); // complete coach creation = menu, at the top
   dualId = dual.id;
   lunchOnlyId = (await make({ name: 'Lunch Only', category: 'lunch' })).id;
   breakfastId = (await make({ name: 'Morning Bowl', category: 'breakfast' })).id;
@@ -228,7 +228,7 @@ maybe('coach: draft-first, publish validates, broken skipped+flagged, edits', as
       { token: coachToken, body: { published: true } })).status, 200);
   }
   // Broken: food deleted after the draft was made.
-  const broken = await make({ name: 'Broken Bowl', category: 'lunch',
+  const broken = await make({ name: 'Broken Bowl', category: 'lunch', status: 'draft',
     ingredients: [{ foodId: 't-temp', amount: 100, tag: 'protein' }] });
   await require('../src/models/GetSparkdFood').deleteOne({ gsId: 't-temp' });
   assert.equal((await call('POST', `/sazon/coach/recipes/${broken.id}/publish`,
