@@ -36,9 +36,9 @@ scaling, through `services/sazon/sazonService`):
 | --- | --- |
 | `get_menu` | All three client tabs (Breakfasts, Lunch / Dinners, Snacks) or one, in exact client order, drafts separated |
 | `list_recipes`, `get_recipe` | Compact rows / full recipe with computed macros |
-| `add_recipe` | **The normal way to add a dish:** one recipe, ingredients by name or foodId. Only a clear name match resolves automatically; ambiguous, unmatched and unit-mismatched ingredients are reported with candidates and the next step, and by default **nothing is written** until they are resolved. Similar existing dishes are surfaced, so a new version of a live dish can become a replace instead of a duplicate. Draft by default; grocery completeness included |
+| `add_recipe` | **The normal way to add a dish:** one recipe, ingredients by name or foodId. Only a clear name match resolves automatically; ambiguous, unmatched and unit-mismatched ingredients are reported with candidates and the next step, and by default **nothing is written** until they are resolved. Similar existing dishes are surfaced, so a new version of a live dish can become a replace instead of a duplicate. A complete dish publishes at the top of its category automatically (`publish=false` = explicit draft); grocery completeness included |
 | `validate_recipe` | Full check + scaling preview, writes nothing |
-| `create_recipe_draft` | One draft from known foodIds, idempotent with an `externalId` |
+| `create_recipe_draft` | One explicit draft from known foodIds, idempotent with an `externalId` |
 | `update_recipe` | Edit fields/ingredients; status untouched |
 | `preview_recipe_scaling` | Portions and fit for sample targets/meal counts |
 | `publish_recipe` / `unpublish_recipe` | Put a dish on / take it off the menu |
@@ -47,7 +47,7 @@ scaling, through `services/sazon/sazonService`):
 | `delete_draft_recipe` | Delete a non-book **draft** for good. A published dish is refused (unpublish or replace it first), and a starting-menu book recipe cannot be deleted in any status — the menu seed would re-create it, so unpublishing is its permanent way off the menu |
 | `reorder_menu` | Client order for one tab (client menu respects it; best-fit badge still computed per client) |
 | `update_menu` | Bulk on/off change, **preview by default** (`dryRun=true`); nothing applies if any recipe has a problem |
-| `import_recipes` | Batch import as drafts, idempotent by `externalId`, per-item success/error, optional dry run |
+| `import_recipes` | Batch import (complete dishes publish newest-first; `draft=true` on purpose), idempotent by `externalId`, per-item success/error, optional dry run |
 
 A partial `add_recipe` is possible only when explicitly asked for
 (`allowPartial=true`): it drafts what resolved, names what was left out, and
@@ -62,7 +62,7 @@ not in the database yet:
 | --- | --- |
 | `search_foods`, `get_food` | Real food-database records |
 | `lookup_branded_food` | App first, then Open Food Facts / USDA branded labels by barcode or brand+name. Writes nothing; a complete match needs only Diana's quick yes |
-| `add_recipe_from_screenshot` | **Photo + meal screenshot in one call:** lines as shown plus printed totals; app match, branded lookup, missing foods/packs created, variance/incomplete flagged not blocking, draft + photo link + one question back. Photo only works too (bag + plate on a scale): Claude reads product/package/scale, `source="photo"`, one question covering amount/category/publish; no exact label = incomplete draft, a close flavor is never substituted |
+| `add_recipe_from_screenshot` | **Photo + meal screenshot in one call:** lines as shown plus printed totals; app match, branded lookup, missing foods/packs created, variance/incomplete flagged; a complete dish publishes at the top, incomplete/missing-line dishes draft honestly, photo link back. Photo only works too (bag + plate on a scale): Claude reads product/package/scale, `source="photo"`; no exact label = incomplete draft, a close flavor is never substituted |
 | `create_food` | Add a custom/branded food from Diana's label. The same barcode or name + brand returns the existing food with any label differences instead of making a duplicate or quietly overwriting it; re-adding a coach food she archived brings it back |
 | `update_food` | Correct a food in place, seeded foods included, and report every recipe that uses it. A nutrition correction is live for future picks; days already planned keep their snapshot. Changing the serving size/unit of a food recipes use needs explicit confirmation, because it rescales those recipes |
 | `create_ingredient` | **One call for a new ingredient:** an existing foodId or a new label, plus its shopping catalog — aisle, raw/cooked, default macro role, conversions, the real retail package and purchase form. Says plainly whether groceries can shop it in packages or only show exact amounts |
@@ -114,10 +114,17 @@ never burns the 7-day trial):
 
 ### Rules the server enforces (not just the prompt)
 
-- Recipes are **drafts by default**, invisible to clients. Publishing takes
-  an explicit publish call (or `publish=true` on `add_recipe`, which Claude
-  should only send when Diana has said to put it on the menu), and a partial
-  recipe is never published by `add_recipe`.
+- **Everything Diana creates goes on the menu automatically** (Jake,
+  2026-12-13), at the top of its category, newest first — MCP, coach panel,
+  Menu > My Recipes and Save as my recipe from her logger are all the one
+  global `CoachRecipe`. Drafts are only explicit (`create_recipe_draft`,
+  `duplicate_recipe`, `publish=false`, `import_recipes draft=true`, the
+  panel's draft button), partial, or held back by an incomplete label with
+  the missing fields named; a held-back dish publishes itself when
+  `update_food` completes the label. Clients' own My Recipes stay private.
+  The coach is recognised by role only (`COACH_EMAILS`, case-insensitive,
+  applied at register/login/boot/any authenticated request); no email is
+  in code. An explicit `reorder_menu` overrides new-at-top for that tab.
 - `replace_recipe` and `update_menu` **preview by default** and write
   nothing until called again with `dryRun=false`; applying re-validates from
   scratch, and if there is a problem the menu does not half-change. A replace
@@ -214,10 +221,9 @@ package is never invented to make the list look tidier.
 
 ### Confirmations Diana should expect
 
-- **Publish:** Claude shows the draft first — ingredients it matched,
-  anything unmatched or ambiguous, server-computed macros, warnings,
-  similar dishes and whether a photo is on it — and publishes only when
-  Diana says go.
+- **New dishes:** no publish confirmation — a complete dish is already on
+  the menu at the top. Claude reports where it landed, anything unmatched,
+  warnings, similar live dishes and whether a photo is on it.
 - **Replace:** Claude always shows the `replace_recipe` preview first (new
   dish, old dish, menu position, planner/day-plan impact, problems and
   warnings) and applies it only on her yes. The old dish stays as a draft.

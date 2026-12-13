@@ -13,7 +13,7 @@ import {
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { StagedMeal } from '../components/log-food/StagedMeal';
-import { SaveRecipeDialog } from '../components/log-food/MyRecipes';
+import { SaveRecipeDialog, announceSavedRecipe } from '../components/log-food/MyRecipes';
 import { LoggedMeals } from '../components/log-food/LoggedMeals';
 import { BarcodeScanner } from '../components/log-food/BarcodeScanner';
 import { VoiceDescribe } from '../components/log-food/VoiceDescribe';
@@ -449,9 +449,10 @@ export function LogFood() {
           <SaveRecipeDialog open items={saveDialog.items} mealType={saveDialog.mealType}
             onClose={() => setSaveDialog(null)}
             onSave={async (name, mealType, photo) => {
-              if (saveDialog.mealIds) await myRecipeService.createFromMeals(name, mealType, saveDialog.mealIds, photo);
-              else await myRecipeService.create(name, mealType, saveDialog.items, photo);
-              toast.success(`Saved as “${name}” — one tap next time.`);
+              const saved = saveDialog.mealIds
+                ? await myRecipeService.createFromMeals(name, mealType, saveDialog.mealIds, photo)
+                : await myRecipeService.create(name, mealType, saveDialog.items, photo);
+              announceSavedRecipe(saved, navigate);
               setSaveDialog(null);
               void loadFastPaths();
             }} />
@@ -756,9 +757,10 @@ export function LogFood() {
         <SaveRecipeDialog open items={saveDialog.items} mealType={saveDialog.mealType}
           onClose={() => setSaveDialog(null)}
           onSave={async (name, mealType, photo) => {
-            if (saveDialog.mealIds) await myRecipeService.createFromMeals(name, mealType, saveDialog.mealIds, photo);
-            else await myRecipeService.create(name, mealType, saveDialog.items, photo);
-            toast.success(`Saved as “${name}” — one tap next time.`);
+            const saved = saveDialog.mealIds
+              ? await myRecipeService.createFromMeals(name, mealType, saveDialog.mealIds, photo)
+              : await myRecipeService.create(name, mealType, saveDialog.items, photo);
+            announceSavedRecipe(saved, navigate);
             setSaveDialog(null);
             void loadFastPaths();
           }} />

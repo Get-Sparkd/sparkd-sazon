@@ -15,6 +15,7 @@ import { shrinkPhotoDataUrl } from '../../services/photoUpload';
 import { searchFoods } from '../../services/foodService';
 import type { FoodItem } from '../../types';
 import { keepInPlace } from '../../lib/keepInPlace';
+import { useAuth } from '../../context/AuthContext';
 
 /**
  * Her own recipes, on the Menu's My Recipes tab (Jake, 2026-12-11 — not the logger). One tap on Log puts the saved
@@ -29,6 +30,26 @@ export const SERVINGS = [
 ];
 
 const MEAL_TYPES: SlotType[] = ['breakfast', 'lunch', 'dinner', 'snack'];
+
+/** The client tab a category lands in, in words (lunch/dinner stay distinct
+ *  slots inside their shared tab). */
+export const menuTabLabel = (type: SlotType) =>
+  type === 'breakfast' ? 'Breakfasts' : type === 'snack' ? 'Snacks' : 'Lunch / Dinners';
+
+/** After a save: a client hears hers is hers; the coach hears exactly where
+ *  the global dish landed, with a way to view it. */
+export function announceSavedRecipe(
+  recipe: MyRecipe, navigate: (to: string) => void, clientText?: string,
+) {
+  if (recipe.global && recipe.status === 'published') {
+    toast.success(
+      `“${recipe.name}” is on everyone's menu, at the top of ${menuTabLabel(recipe.mealType)} (${SLOT_LABELS[recipe.mealType]}).`,
+      { action: { label: 'View it', onClick: () => navigate(`/coach/recipes/${encodeURIComponent(recipe.id)}`) } },
+    );
+    return;
+  }
+  toast.success(clientText ?? `Saved as “${recipe.name}” — one tap next time.`);
+}
 
 export function MealTypeChips({ value, onChange }: { value: SlotType; onChange: (t: SlotType) => void }) {
   return (
@@ -119,6 +140,8 @@ export function SaveRecipeDialog({ open, items, mealType, onClose, onSave }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
+  const { user } = useAuth();
+  const coach = user?.role === 'coach';
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -155,13 +178,22 @@ export function SaveRecipeDialog({ open, items, mealType, onClose, onSave }: {
       <DialogContent className="bg-white border-[var(--sazon-border)] max-w-sm">
         <DialogHeader>
           <p className="sazon-eyebrow text-[var(--sazon-gold-deep)]">My recipes</p>
-          <DialogTitle className="sazon-display text-[24px] text-[var(--sazon-espresso)]">Save as my recipe</DialogTitle>
+          <DialogTitle className="sazon-display text-[24px] text-[var(--sazon-espresso)]">{coach ? 'Add this recipe' : 'Save as my recipe'}</DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
-          <p className="text-sm text-[var(--sazon-muted)] leading-relaxed">
-            Only on your profile — never on Diana's menu, never seen by anyone
-            else. Next time it's one tap, at these exact amounts.
-          </p>
+          {coach ? (
+            <p className="text-sm text-[var(--sazon-muted)] leading-relaxed">
+              This will be added to <span className="font-extrabold text-[var(--sazon-espresso)]">everyone's menu</span>,
+              at the top of <span className="font-extrabold text-[var(--sazon-espresso)]">{menuTabLabel(type)}</span> as
+              a {SLOT_LABELS[type].toLowerCase()} recipe, portioned for each client.
+              Pick the category below before saving.
+            </p>
+          ) : (
+            <p className="text-sm text-[var(--sazon-muted)] leading-relaxed">
+              Only on your profile — never on Diana's menu, never seen by anyone
+              else. Next time it's one tap, at these exact amounts.
+            </p>
+          )}
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80}
             placeholder="Name your recipe" aria-label="Recipe name"
             className="h-12 rounded-[16px] bg-[var(--sazon-surface)] border-[var(--sazon-border-soft)] text-[16px] font-bold" />
@@ -205,7 +237,7 @@ export function SaveRecipeDialog({ open, items, mealType, onClose, onSave }: {
           <MacroNumbers macros={sumMacros(items)} size="sm" />
           {error && <p className="text-sm font-semibold text-[var(--sazon-burgundy)]">{error}</p>}
           <Button variant="exotic" className="w-full" disabled={!name.trim() || !photo || busy} onClick={() => void save()}>
-            {busy ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : <><Bookmark className="w-4 h-4" /> Save my recipe</>}
+            {busy ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving…</> : <><Bookmark className="w-4 h-4" /> {coach ? `Add to everyone's menu` : 'Save my recipe'}</>}
           </Button>
         </div>
       </DialogContent>
@@ -240,11 +272,13 @@ function RecipeDetail({ recipe, slotLabel, busy, onClose, onLog, onChanged }: {
     catch (e) { setError(e instanceof Error ? e.message : 'That photo could not be read — try another one.'); }
   };
 
+  const { user } = useAuth();
+  const coach = user?.role === 'coach' && recipe.global;
   const saveEdits = async () => {
     setSaving(true); setError(null);
     try {
       await myRecipeService.update(recipe.id, { name: name.trim(), mealType: type, items, ...(photo ? { photoBase64: photo } : {}) });
-      toast.success('Your recipe is updated.');
+      toast.success(coach ? `Updated on everyone's menu (${menuTabLabel(type)}).` : 'Your recipe is updated.');
       onChanged(); onClose();
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save those changes.'); }
     finally { setSaving(false); }
@@ -314,6 +348,8 @@ function RecipeDetail({ recipe, slotLabel, busy, onClose, onLog, onChanged }: {
       {editing ? (
         <>
           <MealTypeChips value={type} onChange={setType} />
+          {coach && <p className="text-[12.5px] text-[var(--sazon-muted)]">This is the menu recipe itself — changes go to everyone's menu{type !== recipe.mealType ? `, at the top of ${menuTabLabel(type)}` : ''}. Meals already planned or logged keep what they chose.</p>}
+          {recipe.promotionSkippedReason && <p className="text-[12.5px] font-semibold text-[var(--sazon-burgundy)]">{recipe.promotionSkippedReason}</p>}
           <FoodSearch onAdd={(food) => setItems([...items, { foodItem: food, quantity: food.servingSize }])} />
           <MacroNumbers macros={sumMacros(items)} size="sm" />
           {error && <p className="text-sm font-semibold text-[var(--sazon-burgundy)]">{error}</p>}
@@ -323,7 +359,7 @@ function RecipeDetail({ recipe, slotLabel, busy, onClose, onLog, onChanged }: {
           {confirmDelete ? (
             <div className="rounded-[16px] bg-[#F7F0EC] p-3.5 text-sm">
               <p className="font-semibold text-[var(--sazon-espresso)]">Delete “{recipe.name}”?</p>
-              <p className="text-[var(--sazon-muted)] mt-0.5">Meals you already logged from it stay in your day.</p>
+              <p className="text-[var(--sazon-muted)] mt-0.5">{coach ? "It comes off everyone's menu. Meals already planned or logged stay as they were." : 'Meals you already logged from it stay in your day.'}</p>
               <div className="flex gap-3 mt-3">
                 <button onClick={() => void remove()} disabled={saving}
                   className="text-sm font-extrabold text-[var(--sazon-burgundy)]">Yes, delete</button>
@@ -378,6 +414,7 @@ export function MyRecipesSection({ recipes, slotLabel, loggingId, addedIds, onLo
   onLog: (recipe: MyRecipe, multiplier: number) => void;
   onChanged: () => void;
 }) {
+  const { user } = useAuth();
   const [open, setOpen] = useState<MyRecipe | null>(null);
   const [showAll, setShowAll] = useState(false);
   if (recipes.length === 0) return null;
@@ -387,7 +424,7 @@ export function MyRecipesSection({ recipes, slotLabel, loggingId, addedIds, onLo
     <section className={`${CARD} p-4`} aria-label="My recipes">
       <div className="flex items-baseline gap-2">
         <h2 className="flex-1 sazon-display text-[21px] text-[var(--sazon-espresso)]">My recipes</h2>
-        <span className="text-[12px] font-bold text-[var(--sazon-faint)]">yours only</span>
+        <span className="text-[12px] font-bold text-[var(--sazon-faint)]">{user?.role === 'coach' ? 'on the menu' : 'yours only'}</span>
       </div>
       <ul className="mt-1 divide-y divide-[var(--sazon-border-soft)]">
         {shown.map((recipe) => (

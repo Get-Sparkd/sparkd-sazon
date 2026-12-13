@@ -94,7 +94,7 @@ function display(amount, unit) {
 
 async function publishedValid() {
   const recipes = await CoachRecipe.find({ status: 'published' }).lean();
-  recipes.sort((a, b) => (a.sortOrder ?? Infinity) - (b.sortOrder ?? Infinity) || a.name.localeCompare(b.name));
+  recipes.sort(sazon.menuOrder); // new dishes lead, same as the Menu
   const foodMap = await sazon.foodsById(recipes.flatMap((r) => (r.ingredients || []).map((i) => i.foodId)));
   const valid = []; const unavailable = [];
   for (const r of recipes) {
@@ -138,7 +138,7 @@ async function catalog(setup, valid, foodMap) {
       id: String(r._id), name: r.name, description: r.description || '',
       category: r.category, eligibleCategories: eligible, plannerKind,
       plannerGroup: dual ? 'lunch_dinner' : plannerKind,
-      tags: r.tags || [], alcohol: Boolean(r.alcohol), photoUrl: sazon.photoUrlFor(r),
+      tags: r.tags || [], alcohol: Boolean(r.alcohol), photoUrl: sazon.photoUrlFor(r), menuTopAt: r.menuTopAt || null,
       budget: portion.budget, budgetKind: 'typical', macros: portion.macros, fit: portion.fit,
       scaling: portion.scaling, caution: portion.caution, isBestFit: false, compensated: false,
       instructions: portion.instructions, description: portion.description,

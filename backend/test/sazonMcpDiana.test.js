@@ -175,7 +175,7 @@ maybe('create_ingredient: H-E-B bun (60 cal label, pack of 8) + sauce; no duplic
   sauceId = sauce.foodId;
 });
 
-maybe('add_recipe by name: Korean sliders draft, similar live dish flagged', async () => {
+maybe('add_recipe by name: Korean sliders publish at top, similar live dish flagged', async () => {
   const out = await ok('add_recipe', {
     recipe: {
       name: 'Korean BBQ Chicken Sliders', category: 'dinner',
@@ -190,7 +190,8 @@ maybe('add_recipe by name: Korean sliders draft, similar live dish flagged', asy
     },
   });
   assert.equal(out.created, true);
-  assert.equal(out.published, false);
+  assert.equal(out.published, true);
+  assert.match(out.note, /top of Lunch \/ Dinners/);
   assert.deepEqual(out.unresolvedIngredients, []);
   assert.ok(out.baseMacros.calories > 0 && out.baseMacros.protein > 40);
   assert.ok(out.similarRecipes.some((r) => r.id === oldId && r.onMenu), JSON.stringify(out.similarRecipes));

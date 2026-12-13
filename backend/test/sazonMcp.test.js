@@ -179,7 +179,7 @@ maybe('protocol: tools, resources, prompts, instructions', async () => {
   const { prompts } = await client.listPrompts();
   assert.deepEqual(prompts.map((p) => p.name).sort(),
     ['import_recipe_batch', 'update_the_menu', 'weekly_client_check']);
-  assert.match(client.getInstructions() || '', /draft-first/);
+  assert.match(client.getInstructions() || '', /automatically at the top/);
 });
 
 maybe('foods, validation errors, no hand-typed macros', async () => {
@@ -212,7 +212,7 @@ maybe('foods, validation errors, no hand-typed macros', async () => {
   assert.ok(v.scalingPreview.fit);
 });
 
-maybe('draft-first menu: create, publish, reorder, client order + badge', async () => {
+maybe('explicit draft menu: create, publish, reorder, client order + badge', async () => {
   const created = await ok('create_recipe_draft', { recipe: bowl, externalId: 'test:bowl' });
   assert.equal(created.created, true);
   assert.equal(created.recipe.status, 'draft');
@@ -263,16 +263,17 @@ maybe('bulk import partial failure + idempotent rerun; menu preview then apply',
       ingredients: [{ foodId: 'nope', amount: 100, tag: 'protein' }] } },
   ];
   const dry = await ok('import_recipes', { recipes: batch, dryRun: true });
-  assert.deepEqual([dry.summary.wouldCreateDrafts, dry.summary.errors], [1, 1]);
+  assert.deepEqual([dry.summary.wouldPublish, dry.summary.errors], [1, 1]);
   assert.equal((await ok('list_recipes', { query: 'Egg Snack' })).total, 0);
 
   const first = await ok('import_recipes', { recipes: batch });
-  assert.deepEqual([first.summary.createdDrafts, first.summary.errors], [1, 1]);
+  assert.deepEqual([first.summary.createdPublished, first.summary.errors], [1, 1]);
   const snackId = first.results[0].recipeId;
-  assert.equal(first.results[0].recipeStatus, 'draft');
+  assert.equal(first.results[0].recipeStatus, 'published'); // complete import = menu
 
   const rerun = await ok('import_recipes', { recipes: batch });
-  assert.deepEqual([rerun.summary.createdDrafts, rerun.summary.existing, rerun.summary.errors], [0, 1, 1]);
+  assert.deepEqual([rerun.summary.createdPublished, rerun.summary.existing, rerun.summary.errors], [0, 1, 1]);
+  await ok('unpublish_recipe', { recipeId: snackId }); // bulk preview below needs a draft
   assert.equal((await ok('list_recipes', { query: 'Egg Snack' })).total, 1);
 
   const preview = await ok('update_menu', { publishRecipeIds: [snackId] }); // dryRun default

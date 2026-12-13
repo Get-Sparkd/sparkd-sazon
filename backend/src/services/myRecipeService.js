@@ -18,9 +18,11 @@ const { inspectImage, MAX_BASE64_PHOTO_BYTES } = require('../mcp/photos');
  *    day reflows once and the confirmation can show the real new day;
  *  - her recent foods, so the thing she eats every morning is one tap.
  *
- * Privacy is structural: every query carries { userId, tenantId }, another
- * client's id is a plain 404, and nothing here touches CoachRecipe — a
- * saved recipe can never appear on Diana's menu.
+ * Client privacy is structural: every client query carries
+ * { userId, tenantId }, another client's id is a plain 404, and a client's
+ * saved recipe can never appear on Diana's menu. The COACH is the one
+ * deliberate exception (Jake, 2026-12-13): her profile recipes ARE global
+ * CoachRecipes, published at the top of their category — see below.
  *
  * Snapshots are the source of truth. Search foods carry a foodId, but AI
  * estimates and quick adds have no database food at all, and a database
@@ -134,6 +136,8 @@ function serialize(recipe) {
     totals: totalsOf(items),
     timesLogged: recipe.timesLogged || 0,
     lastLoggedAt: recipe.lastLoggedAt || null,
+    ...(recipe.promotionSkippedReason
+      ? { unpromoted: true, promotionSkippedReason: recipe.promotionSkippedReason } : {}),
     createdAt: recipe.createdAt,
     updatedAt: recipe.updatedAt,
   };
@@ -183,9 +187,215 @@ async function storePhoto(userId, tenantId, photo) {
 
 /** Owner-only: another client (or the coach) gets the same 404 as no recipe. */
 async function getRecipePhoto(id, userId, tenantId) {
-  const recipe = await ownRecipe(id, userId, tenantId);
+  const recipe = (await isCoachUser(userId) ? await ownCoachPersonal(id, userId) : null)
+    || await ownRecipe(id, userId, tenantId);
   if (!recipe.photoFileId) throw fail(404, 'Photo not found');
   return { fileId: recipe.photoFileId, contentType: recipe.photoContentType || 'image/jpeg' };
+}
+
+// ── The coach's profile recipes: the global record itself ──────────────────
+//
+// Jake (2026-12-13): "whenever she creates a recipe, that should
+// automatically go into the menus... everything that she does needs to
+// actually live inside the menu... all of her new things should go at the
+// top". So a coach (role === 'coach', the COACH_EMAILS mechanism — never a
+// name or email in code) has NO private MyRecipe: Menu > My Recipes, Save
+// as my recipe from the logger and a logged meal all create/edit/delete the
+// one published CoachRecipe clients see, at the top of its category.
+// Clients are untouched: their rows, privacy and copy are exactly as before.
+
+const sazonSvc = () => require('./sazon/sazonService');
+
+async function isCoachUser(userId) {
+  if (!mongoose.isValidObjectId(userId)) return false;
+  const user = await require('../models/User').findById(userId).select('role').lean();
+  return user?.role === 'coach';
+}
+
+/**
+ * Macro roles for a logger recipe, deterministic and never invented
+ * nutrition: the canonical catalog's defaultRole when the food has one
+ * (fixed included); otherwise the biggest real contributor of each macro
+ * that macro actually feeds (protein/fat >=15-20% of the item's calories,
+ * carbs >=30% so an avocado is never the carb), protein first
+ * like the MCP screenshot path. Everything else stays fixed — a dish with
+ * no scalable ingredient is served as written, honestly, and groceries
+ * show exact amounts where no package is known.
+ */
+function tagsForItems(items, catalogByFoodId = new Map()) {
+  const tags = items.map((item) => {
+    const id = item.foodItem.gsId || item.foodItem.foodId;
+    return catalogByFoodId.get(id)?.defaultRole || null;
+  });
+  for (const [tag, key, kcalPerGram, share] of [['protein', 'protein', 4, 0.15], ['carb', 'carbs', 4, 0.3], ['fat', 'fat', 9, 0.2]]) {
+    if (tags.includes(tag)) continue;
+    let best = -1; let bestAmount = 0;
+    items.forEach((item, i) => {
+      if (tags[i]) return;
+      const macros = itemMacros(item);
+      if (!(macros.calories > 0) || macros[key] * kcalPerGram < macros.calories * share) return;
+      if (macros[key] > bestAmount) { best = i; bestAmount = macros[key]; }
+    });
+    if (best >= 0) tags[best] = tag;
+  }
+  return tags.map((t) => t || 'fixed');
+}
+
+const snapshotFoodId = (foodItem) => foodItem.gsId || foodItem.foodId
+  || `coach-snapshot-${require('crypto').createHash('sha256')
+    .update(JSON.stringify(foodItem)).digest('hex').slice(0, 24)}`;
+
+async function ingredientsFromItems(items) {
+  const ids = items.map((i) => i.foodItem.gsId || i.foodItem.foodId).filter(Boolean);
+  const catalog = await require('./sazon/ingredients').catalogById(ids).catch(() => new Map());
+  const tags = tagsForItems(items, catalog);
+  return items.map((item, i) => ({
+    foodId: snapshotFoodId(item.foodItem),
+    amount: item.quantity,
+    tag: tags[i],
+    snapshot: item.foodItem,
+  }));
+}
+
+function assertPublishableItems(items) {
+  if (!(totalsOf(items).calories > 0)) {
+    throw bad('That recipe has no nutrition yet — add the calories and macros first, then it can go on everyone\'s menu.');
+  }
+}
+
+/** A global coach recipe in the My Recipes shape the profile screens use,
+ *  plus where it lives on the menu. Items are the effective nutrition
+ *  source (live food record, or her saved snapshot), so what she edits is
+ *  exactly what clients are portioned from. */
+async function serializeCoachPersonal(recipe) {
+  const sazon = sazonSvc();
+  const foodMap = await sazon.foodsById((recipe.ingredients || []).map((i) => i.foodId));
+  const items = (recipe.ingredients || []).map((ing) => {
+    const food = sazon.ingredientFood(ing, foodMap) || ing.snapshot || { name: ing.foodId, servingSize: 1, servingUnit: 'serving' };
+    const foodItem = {
+      foodId: ing.foodId, gsId: ing.foodId, name: food.name,
+      ...(food.brand ? { brand: food.brand } : {}),
+      ...(food.source ? { source: food.source } : {}),
+      servingSize: food.servingSize, servingUnit: food.servingUnit,
+      ...(food.servingNote ? { servingNote: food.servingNote } : {}),
+      ...Object.fromEntries(Object.keys(MACRO_CAPS).map((k) => [k, Number(food[k]) || 0])),
+    };
+    return { foodItem, quantity: ing.amount, tag: ing.tag || 'fixed', macros: itemMacros({ foodItem, quantity: ing.amount }) };
+  });
+  return {
+    id: String(recipe._id),
+    name: recipe.name,
+    mealType: recipe.category,
+    category: recipe.category,
+    status: recipe.status,
+    global: true,
+    coachPersonal: true,
+    menuTab: sazon.MENU_TABS_BY_CATEGORY[recipe.category] || null,
+    menuTopAt: recipe.menuTopAt || null,
+    photoUrl: sazon.photoUrlFor(recipe),
+    items,
+    totals: totalsOf(items),
+    timesLogged: recipe.timesLogged || 0,
+    lastLoggedAt: recipe.lastLoggedAt || null,
+    createdAt: recipe.createdAt,
+    updatedAt: recipe.updatedAt,
+  };
+}
+
+const coachPersonalQuery = (id, userId) => {
+  if (!mongoose.isValidObjectId(id)) throw fail(404, 'Recipe not found');
+  return { _id: id, coachId: userId, coachPersonal: true };
+};
+async function ownCoachPersonal(id, userId) {
+  return require('../models/CoachRecipe').findOne(coachPersonalQuery(id, userId));
+}
+
+async function createCoachPersonal(userId, { name, mealType, items, photoFileId, photoContentType }) {
+  assertPublishableItems(items);
+  const recipe = await require('../models/CoachRecipe').create({
+    coachId: userId, name, category: mealType, eligibleCategories: [mealType],
+    status: 'published', coachPersonal: true, publishWhenComplete: false,
+    menuTopAt: sazonSvc().nextMenuTopAt(), sortOrder: null,
+    ingredients: await ingredientsFromItems(items),
+    photoFileId: photoFileId || null, photoContentType: photoContentType || null,
+    photoIsCoachUpload: photoFileId ? true : null,
+  });
+  return serializeCoachPersonal(recipe.toObject());
+}
+
+/**
+ * COACH_EMAILS is the recognition mechanism (config.roleForEmail,
+ * case-insensitive, promotion only). Registration and login already apply
+ * it; this applies it to existing accounts at boot / before a backfill too,
+ * so adding the coach's email to the production env is enough — she does
+ * not have to log in again first, and no email lives in code.
+ */
+async function syncCoachRoles() {
+  const { coachEmails } = require('./sazon/config');
+  const emails = coachEmails();
+  if (!emails.length) return 0;
+  const out = await require('../models/User').updateMany(
+    { email: { $in: emails }, role: { $ne: 'coach' } }, { $set: { role: 'coach' } });
+  return out.modifiedCount || 0;
+}
+
+/**
+ * One-time, idempotent promotion of private recipes a coach saved before
+ * 2026-12-13. Scope, exactly: MyRecipe rows owned by role==='coach' users
+ * (after syncCoachRoles) become published coachPersonal CoachRecipes in
+ * their STORED category, photo and amounts carried over, top-placed by
+ * their original creation time; that coach's logged meals are repointed at
+ * the global record and the private row is deleted. A row with no stored
+ * category or unusable items is left in place, flagged — never guessed.
+ * Client rows are never read here. Re-running creates no duplicates
+ * (promotedFromMyRecipeId is unique, and promoted rows are gone).
+ */
+async function promoteCoachPersonalRecipes(onlyCoachId = null) {
+  await syncCoachRoles();
+  const User = require('../models/User');
+  const CoachRecipe = require('../models/CoachRecipe');
+  const coaches = await User.find({ role: 'coach', ...(onlyCoachId ? { _id: onlyCoachId } : {}) })
+    .select('_id').lean();
+  const out = { promoted: 0, skipped: 0 };
+  if (!coaches.length) return out;
+  const rows = await MyRecipe.find({ userId: { $in: coaches.map((c) => c._id) } })
+    .sort({ createdAt: 1 }).lean();
+  for (const row of rows) {
+    let recipe = await CoachRecipe.findOne({ promotedFromMyRecipeId: row._id }).lean();
+    if (!recipe) {
+      let items;
+      try {
+        if (!MEAL_TYPES.includes(row.mealType)) throw bad('no stored category');
+        items = validItems((row.items || []).map((i) => ({ foodItem: i.foodItem, quantity: i.quantity })));
+        assertPublishableItems(items);
+      } catch (err) {
+        out.skipped += 1;
+        await MyRecipe.updateOne({ _id: row._id },
+          { $set: { promotionSkippedReason: `Not put on the menu: ${err.message}` } });
+        continue;
+      }
+      try {
+        recipe = (await CoachRecipe.create({
+          coachId: row.userId, name: row.name, category: row.mealType,
+          eligibleCategories: [row.mealType], status: 'published',
+          coachPersonal: true, promotedFromMyRecipeId: row._id,
+          menuTopAt: row.createdAt || sazonSvc().nextMenuTopAt(), sortOrder: null,
+          ingredients: await ingredientsFromItems(items),
+          photoFileId: row.photoFileId || null, photoContentType: row.photoContentType || null,
+          photoIsCoachUpload: row.photoFileId ? true : null,
+          timesLogged: row.timesLogged || 0, lastLoggedAt: row.lastLoggedAt || null,
+        })).toObject();
+      } catch (err) {
+        if (err?.code !== 11000) throw err; // a concurrent cold start won
+        recipe = await CoachRecipe.findOne({ promotedFromMyRecipeId: row._id }).lean();
+      }
+    }
+    await Meal.updateMany({ userId: row.userId, myRecipeId: row._id },
+      { $set: { myRecipeId: recipe._id } });
+    await MyRecipe.deleteOne({ _id: row._id });
+    out.promoted += 1;
+  }
+  return out;
 }
 
 // ── CRUD ────────────────────────────────────────────────────────────────────
@@ -195,8 +405,14 @@ async function createRecipe(userId, tenantId, body = {}) {
   const name = validName(body.name);
   const mealType = validMealType(body.mealType);
   const photo = validPhoto(body.photoBase64); // required, validated before any write
+  const coach = await isCoachUser(userId);
+  if (coach) assertPublishableItems(items); // before the photo write, not after
   const photoFileId = await storePhoto(userId, tenantId, photo);
   try {
+    if (coach) {
+      return await createCoachPersonal(userId,
+        { name, mealType, items, photoFileId, photoContentType: photo.contentType });
+    }
     const recipe = await MyRecipe.create({
       userId, tenantId, name, mealType, items, totals: totalsOf(items),
       photoFileId, photoContentType: photo.contentType,
@@ -227,16 +443,63 @@ async function createRecipeFromMeals(userId, tenantId, body = {}) {
 }
 
 async function listRecipes(userId, tenantId) {
+  if (await isCoachUser(userId)) {
+    await promoteCoachPersonalRecipes(userId).catch(() => {});
+    const [global, left] = await Promise.all([
+      require('../models/CoachRecipe').find({ coachId: userId, coachPersonal: true })
+        .sort({ lastLoggedAt: -1, updatedAt: -1 }).limit(200).lean(),
+      // Only a flagged row promotion could not publish honestly can be
+      // left; she still sees it, with the reason, rather than losing it.
+      MyRecipe.find({ userId, tenantId }).limit(200),
+    ]);
+    return [...(await Promise.all(global.map(serializeCoachPersonal))), ...left.map(serialize)];
+  }
   const recipes = await MyRecipe.find({ userId, tenantId })
     .sort({ lastLoggedAt: -1, updatedAt: -1 }).limit(200);
   return recipes.map(serialize);
 }
 
 async function getRecipe(id, userId, tenantId) {
+  if (await isCoachUser(userId)) {
+    const global = await ownCoachPersonal(id, userId);
+    if (global) return serializeCoachPersonal(global.toObject());
+  }
   return serialize(await ownRecipe(id, userId, tenantId));
 }
 
 async function updateRecipe(id, userId, tenantId, body = {}) {
+  if (await isCoachUser(userId)) {
+    const global = await ownCoachPersonal(id, userId);
+    if (global) {
+      // One global record: this edit is what clients see from now on.
+      // Days already planned/logged keep their own snapshots.
+      if (body.name !== undefined) global.name = validName(body.name);
+      if (body.mealType !== undefined) {
+        const category = validMealType(body.mealType);
+        if (category !== global.category) {
+          global.category = category;
+          global.eligibleCategories = [category];
+          if (global.status === 'published') { global.menuTopAt = sazonSvc().nextMenuTopAt(); global.sortOrder = null; }
+        }
+      }
+      if (body.items !== undefined) {
+        const items = validItems(body.items);
+        assertPublishableItems(items);
+        global.ingredients = await ingredientsFromItems(items);
+      }
+      let old = null;
+      if (body.photoBase64 !== undefined) {
+        const photo = validPhoto(body.photoBase64);
+        old = global.photoFileId;
+        global.photoFileId = await storePhoto(userId, tenantId, photo);
+        global.photoContentType = photo.contentType;
+        global.photoIsCoachUpload = true;
+      }
+      await global.save();
+      if (old) await deletePhotoQuietly(old);
+      return serializeCoachPersonal(global.toObject());
+    }
+  }
   const recipe = await ownRecipe(id, userId, tenantId);
   if (body.name !== undefined) recipe.name = validName(body.name);
   if (body.mealType !== undefined) recipe.mealType = validMealType(body.mealType);
@@ -255,10 +518,26 @@ async function updateRecipe(id, userId, tenantId, body = {}) {
   }
   await recipe.save();
   if (oldPhoto) await deletePhotoQuietly(oldPhoto);
+  if (await isCoachUser(userId)) {
+    // A flagged row she just fixed (a category, real nutrition) joins the
+    // menu now instead of waiting for a restart.
+    await promoteCoachPersonalRecipes(userId).catch(() => {});
+    const promoted = await require('../models/CoachRecipe')
+      .findOne({ promotedFromMyRecipeId: recipe._id }).lean();
+    if (promoted) return serializeCoachPersonal(promoted);
+  }
   return serialize(recipe);
 }
 
 async function deleteRecipe(id, userId, tenantId) {
+  if (await isCoachUser(userId)) {
+    const global = await require('../models/CoachRecipe')
+      .findOneAndDelete(coachPersonalQuery(id, userId));
+    if (global) {
+      await deletePhotoQuietly(global.photoFileId);
+      return { id: String(global._id), deleted: true, global: true };
+    }
+  }
   const recipe = await MyRecipe.findOneAndDelete(ownerQuery(id, userId, tenantId));
   if (!recipe) throw fail(404, 'Recipe not found');
   await deletePhotoQuietly(recipe.photoFileId);
@@ -316,7 +595,12 @@ async function logItems(userId, tenantId, body = {}, { myRecipeId = null } = {})
  * re-portioned to the slot budget — Diana's recipes scale, hers are hers.
  */
 async function logRecipe(id, userId, tenantId, body = {}) {
-  const recipe = await ownRecipe(id, userId, tenantId);
+  const global = await isCoachUser(userId) ? await ownCoachPersonal(id, userId) : null;
+  const recipe = global
+    ? { _id: global._id, mealType: global.category,
+        items: (await serializeCoachPersonal(global.toObject())).items,
+        timesLogged: global.timesLogged, lastLoggedAt: global.lastLoggedAt }
+    : await ownRecipe(id, userId, tenantId);
   const multiplier = body.multiplier === undefined ? 1 : Number(body.multiplier);
   if (!Number.isFinite(multiplier) || multiplier < 0.25 || multiplier > 4) {
     throw bad('Servings must be between ¼ and 4.');
@@ -332,6 +616,12 @@ async function logRecipe(id, userId, tenantId, body = {}) {
       quantity: Math.round(item.quantity * multiplier * 1000) / 1000,
     })),
   }, { myRecipeId: recipe._id });
+  if (global) {
+    global.timesLogged = (global.timesLogged || 0) + 1;
+    global.lastLoggedAt = new Date();
+    await global.save();
+    return { ...result, multiplier, recipe: await serializeCoachPersonal(global.toObject()) };
+  }
   recipe.timesLogged = (recipe.timesLogged || 0) + 1;
   recipe.lastLoggedAt = new Date();
   await recipe.save();
@@ -373,5 +663,6 @@ async function recentFoods(userId, tenantId, limitInput) {
 module.exports = {
   createRecipe, createRecipeFromMeals, listRecipes, getRecipe, updateRecipe,
   deleteRecipe, logItems, logRecipe, recentFoods, getRecipePhoto,
-  _internals: { validItems, totalsOf, itemMacros },
+  promoteCoachPersonalRecipes, syncCoachRoles,
+  _internals: { validItems, totalsOf, itemMacros, tagsForItems },
 };

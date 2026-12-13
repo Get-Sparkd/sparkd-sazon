@@ -3,6 +3,7 @@ const User = require('../models/User');
 const { ensureUserHasUsername } = require('../services/usernameService');
 const { ensureUserHasReferralCode } = require('../services/referralService');
 const mixpanel = require('../config/mixpanel');
+const { roleForEmail } = require('../services/sazon/config');
 
 // Fire `user_daily_active` at most once per user per UTC day. The
 // findOneAndUpdate is an atomic compare-and-swap: only the first request of
@@ -64,6 +65,15 @@ const protect = async (req, res, next) => {
           success: false,
           message: 'User account is deactivated',
         });
+      }
+
+      // COACH_EMAILS, applied on any authenticated request as well as
+      // register/login (promotion only, case-insensitive): adding the
+      // coach's email to the env recognises her existing session too,
+      // with no email in code and no forced re-login.
+      if (req.user.role !== 'coach' && roleForEmail(req.user.email) === 'coach') {
+        req.user.role = 'coach';
+        await User.updateOne({ _id: req.user._id }, { $set: { role: 'coach' } });
       }
 
       // Backfill legacy users that predate handle / referral-code generation.

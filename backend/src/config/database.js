@@ -116,6 +116,18 @@ async function connectAndInitialize() {
   } catch (err) {
     console.error('⚠️  Starting menu seed failed (will retry on coach login):', err.message);
   }
+  // Jake (2026-12-13): the coach has no private recipes. Sync COACH_EMAILS
+  // roles, then promote any private coach MyRecipes onto the global menu
+  // (idempotent; client rows never read; a row with no stored category
+  // stays flagged). A failure retries next cold start, never 503s the app.
+  try {
+    const out = await require('../services/myRecipeService').promoteCoachPersonalRecipes();
+    if (out.promoted || out.skipped) {
+      console.log(`🍽️  Coach recipes: ${out.promoted} promoted to the menu, ${out.skipped} flagged unpromoted.`);
+    }
+  } catch (err) {
+    console.error('⚠️  Coach recipe promotion failed (will retry):', err.message);
+  }
 
   if (!listenersAttached) {
     listenersAttached = true;

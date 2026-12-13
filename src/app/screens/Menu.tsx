@@ -156,8 +156,11 @@ export function Menu() {
   // A representative budget (no real meal behind it) must not read as reserved.
   const typical = menu?.budgetKind ? menu.budgetKind === 'typical' : !effectiveSlotId;
   const unavailableCount = Array.isArray(menu?.unavailable) ? menu.unavailable.length : menu?.unavailable ?? 0;
-  // Diana's order, with alcohol last.
-  const recipes = [...(menu?.recipes ?? [])].sort((a, b) => Number(isAlcohol(a)) - Number(isAlcohol(b)));
+  // Server order (new dishes first, then Diana's menu), with the EXISTING
+  // alcohol last — a new dish still leads its tab, drink or not.
+  const recipes = [...(menu?.recipes ?? [])].sort((a, b) =>
+    Number(Boolean(b.menuTopAt)) - Number(Boolean(a.menuTopAt))
+    || (a.menuTopAt || b.menuTopAt ? 0 : Number(isAlcohol(a)) - Number(isAlcohol(b))));
 
   /**
    * Add straight from the list and STAY in the list. The next open meal on

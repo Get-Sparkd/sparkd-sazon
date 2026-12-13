@@ -20,6 +20,7 @@ import {
   type IngredientTag, type Macros, type RecipeCategory,
 } from '../services/sazonService';
 import { keepInPlace } from '../lib/keepInPlace';
+import { menuTabLabel } from '../components/log-food/MyRecipes';
 
 /**
  * Diana's control panel. Coach-only here and on the server; wide and
@@ -129,7 +130,7 @@ export function CoachRecipes() {
         {loading ? <LoadingState label="Loading your recipes…" />
         : error ? <ErrorState message={error} onRetry={() => void load()} />
         : recipes.length === 0 ? (
-          <EmptyCard title="No recipes yet" body="Add your first one — breakfast is a good place to start. It stays a draft until you put it on the menu." />
+          <EmptyCard title="No recipes yet" body="Add your first one — breakfast is a good place to start. A complete recipe goes straight on everyone's menu." />
         ) : shown.map(({ category, items }) => (
           <section key={category} className="space-y-3">
             <h2 className="text-[13px] font-black uppercase tracking-widest text-[var(--sazon-faint)]">
@@ -294,23 +295,32 @@ export function CoachRecipeEditor() {
     // another, and clearing them threw her back to typing every time.
   };
 
-  const save = async (then?: 'publish' | 'unpublish') => {
+  const save = async (then?: 'publish' | 'unpublish' | 'draft') => {
     if (!name.trim()) { toast.error('Give the recipe a name first.'); return; }
     if (!canPreview) { toast.error('Add at least one ingredient with an amount.'); return; }
     setSaving(then ?? 'save');
     try {
       let saved = isNew
-        ? await sazonService.coachCreateRecipe(body())
+        // Default: straight on everyone's menu at the top. A draft is
+        // only ever the explicit button below.
+        ? await sazonService.coachCreateRecipe({ ...body(), ...(then === 'draft' ? { status: 'draft' as const } : {}) })
         : await sazonService.coachUpdateRecipe(id!, body());
+      const blocked = saved.publishBlockedReason;
       if (photoFile) {
         saved = await sazonService.coachUploadPhoto(saved.id, photoFile);
         setPhotoFile(null); setPhotoUrl(saved.photoUrl);
       }
-      if (then) saved = await sazonService.coachSetPublished(saved.id, then === 'publish');
+      if (then === 'publish' || then === 'unpublish') saved = await sazonService.coachSetPublished(saved.id, then === 'publish');
       setStatus(saved.status);
-      toast.success(then === 'publish' ? 'On the menu for your clients.'
-        : then === 'unpublish' ? 'Taken off the menu — saved as a draft.'
-        : 'Recipe saved.');
+      if (blocked && saved.status !== 'published') toast.success(blocked);
+      else if (saved.status === 'published' && (isNew || then === 'publish')) {
+        toast.success(`“${saved.name}” is on everyone's menu, at the top of ${menuTabLabel(saved.category)}.`,
+          { action: { label: 'View menu', onClick: () => navigate(`/menu?tab=${saved.menuTab ?? 'breakfasts'}`) } });
+      } else {
+        toast.success(then === 'unpublish' ? 'Taken off the menu — saved as a draft.'
+          : then === 'draft' || saved.status === 'draft' ? 'Draft saved — clients cannot see it.'
+          : 'Recipe saved.');
+      }
       if (isNew) navigate(`/coach/recipes/${encodeURIComponent(saved.id)}`, { replace: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not save the recipe');
@@ -555,17 +565,33 @@ export function CoachRecipeEditor() {
             </section>
 
             <div className="space-y-2">
-              <Button className="w-full" size="lg" disabled={!!saving} onClick={() => void save()}>
-                {saving === 'save' ? 'Saving…' : status === 'published' ? 'Save changes' : 'Save draft'}
-              </Button>
+              {status !== 'published' && (
+                <p className="text-[13px] text-[var(--sazon-muted)] leading-relaxed">
+                  Saving adds this to <span className="font-extrabold text-[var(--sazon-espresso)]">everyone's menu</span>,
+                  at the top of <span className="font-extrabold text-[var(--sazon-espresso)]">{menuTabLabel(category)}</span> as
+                  a {SLOT_LABELS[category].toLowerCase()} recipe — unless you choose a draft.
+                </p>
+              )}
               {status === 'published' ? (
-                <Button variant="outline" className="w-full" disabled={!!saving} onClick={() => void save('unpublish')}>
-                  {saving === 'unpublish' ? 'Working…' : 'Take off the menu'}
-                </Button>
+                <>
+                  <Button className="w-full" size="lg" disabled={!!saving} onClick={() => void save()}>
+                    {saving === 'save' ? 'Saving…' : 'Save changes'}
+                  </Button>
+                  <Button variant="outline" className="w-full" disabled={!!saving} onClick={() => void save('unpublish')}>
+                    {saving === 'unpublish' ? 'Working…' : 'Take off the menu'}
+                  </Button>
+                </>
               ) : (
-                <Button variant="exotic" className="w-full" disabled={!!saving} onClick={() => void save('publish')}>
-                  {saving === 'publish' ? 'Working…' : 'Put it on the menu'}
-                </Button>
+                <>
+                  <Button variant="exotic" className="w-full" size="lg" disabled={!!saving}
+                    onClick={() => void save(isNew ? undefined : 'publish')}>
+                    {saving ? 'Working…' : "Add to everyone's menu"}
+                  </Button>
+                  <Button variant="outline" className="w-full" disabled={!!saving}
+                    onClick={() => void save(isNew ? 'draft' : undefined)}>
+                    {isNew ? 'Save as draft instead' : 'Save draft'}
+                  </Button>
+                </>
               )}
               {!isNew && (
                 <button onClick={() => setConfirmDelete(true)} disabled={!!saving}

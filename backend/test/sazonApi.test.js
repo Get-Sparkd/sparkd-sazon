@@ -132,16 +132,17 @@ maybe('coach CRUD, authz, drafts invisible, photo, preview', async () => {
   const created = await call('POST', '/sazon/coach/recipes', { token: coachToken, body });
   assert.equal(created.status, 201, created.text);
   recipeId = created.json.data.id;
-  assert.equal(created.json.data.status, 'draft');
+  assert.equal(created.json.data.status, 'published'); // complete = on the menu at the top (2026-12-13)
+  assert.ok(created.json.data.menuTopAt);
   assert.equal(created.json.data.macros.protein, 47.8); // computed from foods, never typed
   assert.equal(created.json.data.ingredients[0].name, 'Chicken Breast');
 
-  const draft = await call('POST', '/sazon/coach/recipes', { token: coachToken, body: { ...body, name: 'Secret Draft' } });
+  const draft = await call('POST', '/sazon/coach/recipes', { token: coachToken, body: { ...body, name: 'Secret Draft', status: 'draft' } }); // explicit draft only
   draftId = draft.json.data.id;
 
-  // Drafts invisible to clients everywhere.
-  assert.equal((await call('GET', `/sazon/menu?tab=lunch_dinners&date=${DATE}`, { token: clientToken })).json.data.recipes.length, 0);
-  assert.equal((await call('GET', `/sazon/recipes/${recipeId}?date=${DATE}`, { token: clientToken })).status, 404);
+  // The complete dish is already live; the explicit draft is invisible.
+  assert.deepEqual((await call('GET', `/sazon/menu?tab=lunch_dinners&date=${DATE}`, { token: clientToken })).json.data.recipes.map((r) => r.id), [recipeId]);
+  assert.equal((await call('GET', `/sazon/recipes/${draftId}?date=${DATE}`, { token: clientToken })).status, 404);
 
   const published = await call('POST', `/sazon/coach/recipes/${recipeId}/publish`, { token: coachToken, body: { published: true } });
   assert.equal(published.json.data.status, 'published');

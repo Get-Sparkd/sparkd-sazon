@@ -59,7 +59,9 @@ budgets and portions exactly as returned.
 - **Log:** the same slots, budgets and cards as Today — one selector, the
   meal already right on arrival (the slot she came from, or the open meal
   for this time of day), then the fastest paths first: **My recipes** (her
-  own saved meals, private snapshots never on Diana's menu, logged at the
+  own saved meals — a client's are private snapshots never on Diana's menu;
+  the coach's are the global menu record itself, published at the top of
+  their category (Jake, 2026-12-13) — logged at the
   saved amounts x the servings she picks), recent foods, describe it in
   words or a photo, search, barcode, quick-add macros. Everything builds
   one list with portions and a sticky total against the slot budget; one
@@ -112,8 +114,10 @@ shrinks and the ledger reconciles (`backend/test/sazonApi.test.js`).
 ### Coach
 
 `/coach`: recipes by category, editor with food-database ingredients and
-protein/carb/fat/fixed tags, photo upload, draft/publish, a Coupons section, and a live preview
-of an unsaved draft scaled to sample targets. Clients never see drafts
+protein/carb/fat/fixed tags, photo upload, a Coupons section, and a live preview
+scaled to sample targets. A complete recipe goes straight on everyone's
+menu at the top of its category (explicit draft and incomplete-label
+exceptions in docs/mcp-diana.md). Clients never see drafts
 (403/404 enforced server-side).
 
 ### Defaults
