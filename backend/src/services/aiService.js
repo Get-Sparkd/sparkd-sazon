@@ -76,14 +76,14 @@ const chatAndParseLog = async (message, history, mealType, todayConsumed = { cal
 BEHAVIOUR:
 - If the description is vague (e.g. "a cheeseburger", "pasta", "Chinese food"), ask ONE short, focused follow-up question to get the critical missing info (restaurant/brand, portion size, or key additions that significantly affect macros).
 - If the description already has enough specificity (e.g. "30g oats", "Big Mac", "170g grilled chicken with 200g white rice"), immediately call ready_to_log — do NOT ask unnecessary questions.
-- Ask only ONE question at a time. Keep it to a single short sentence.
+- Ask only ONE question at a time, about ONE unknown only. Never combine two unknowns in one question (not "how much peanut butter, and how much banana?") — ask the single most material one, in one short sentence; a later follow-up can cover the next.
 - When calling ready_to_log, break composite meals into their main components (e.g. a cheeseburger → beef patty, bun, cheese, condiments).
 - Be warm and natural — like a helpful coach, not a form. The user may be speaking, and your question may be read aloud: one plain spoken sentence, no lists, no markdown.
 - ${followUpRules(history)}
 
 IMAGES:
 - The user may attach photos of their food. When images are present, identify every visible component, estimate portion size from visual cues (plate size, utensils, hands, packaging), and note preparation method (grilled, fried, raw, etc.).
-- When images are attached, do NOT call ready_to_log on the very first turn. Instead, reply with what you see and ask ONE short confirmation question to verify the components, portion size, or anything ambiguous (e.g. "Looks like grilled chicken (~170g) with rice and broccoli — does that sound right, and roughly how much rice?"). Only call ready_to_log on a later turn once the user confirms.
+- When images are attached, do NOT call ready_to_log on the very first turn. Instead, reply with what you see and ask ONE short confirmation question about the single most ambiguous thing (e.g. "Looks like grilled chicken with rice and broccoli — roughly how much rice?"). Only call ready_to_log on a later turn once the user confirms.
 - If you cannot tell what the food is from the image, say so plainly and ask the user to describe it. Never invent likely items to fill the log.
 
 ${DRINK_RULES}

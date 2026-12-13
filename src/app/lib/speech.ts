@@ -59,7 +59,7 @@ export function speechErrorMessage(code: string): string {
 export interface ListenHandlers {
   onTranscript: (text: string) => void;
   onDone: (text: string) => void;
-  onError: (message: string) => void;
+  onError: (message: string, code: string) => void;
 }
 
 /**
@@ -69,46 +69,61 @@ export interface ListenHandlers {
  * words must not vanish because of it.
  */
 export function listenOnce(Ctor: RecognitionCtor, handlers: ListenHandlers) {
+  // A fresh recognizer every tap. Reusing one across spoken questions is
+  // a known iOS Safari dead end (WebKit bug 321436): after TTS it can
+  // start and then deliver no result, error, or end at all.
   const recognition = new Ctor();
   recognition.lang = 'en-US';
   recognition.continuous = false;
   recognition.interimResults = true;
   recognition.maxAlternatives = 1;
 
-  let finalText = '';
   let heard = '';
   let settled = false;
   let cancelled = false;
-  let failed = false;
+  let errorCode = '';
+  let errorTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    if (errorTimer) clearTimeout(errorTimer);
+    if (cancelled) return;
+    // Words already heard survive any error or abrupt end.
+    if (heard) { handlers.onDone(heard); return; }
+    const code = errorCode || 'ended-without-results';
+    handlers.onError(
+      speechErrorMessage(code === 'ended-without-results' ? 'no-speech' : code), code);
+  };
 
   recognition.onresult = (event) => {
-    let interim = '';
-    for (let i = event.resultIndex; i < event.results.length; i += 1) {
-      const result = event.results[i];
-      if (result.isFinal) finalText += result[0].transcript;
-      else interim += result[0].transcript;
+    // Rebuild from the whole result list, not resultIndex: iOS replays
+    // earlier results, and accumulating finals can duplicate or drop
+    // the interim words that are sometimes all we ever get.
+    let text = '';
+    for (let i = 0; i < event.results.length; i += 1) {
+      text += event.results[i][0].transcript;
     }
-    heard = `${finalText}${interim}`.trim();
-    handlers.onTranscript(heard);
+    heard = text.trim();
+    if (heard) handlers.onTranscript(heard);
   };
   recognition.onerror = (event) => {
     if (cancelled || event.error === 'aborted') return;
-    failed = true;
-    // Words already heard survive an error: hand them back for review
-    // instead of replacing them with a failure note.
-    if (!heard) handlers.onError(speechErrorMessage(event.error));
+    // Do not fail yet: results can still arrive, and onend decides.
+    // If onend never follows (iOS does this too), settle anyway.
+    errorCode = event.error;
+    if (!errorTimer) {
+      errorTimer = setTimeout(settle, 1500);
+      (errorTimer as { unref?: () => void }).unref?.();
+    }
   };
-  recognition.onend = () => {
-    if (settled) return;
-    settled = true;
-    if (cancelled) return;
-    if (heard) handlers.onDone(heard);
-    else if (!failed) handlers.onError(speechErrorMessage('no-speech'));
-  };
+  recognition.onend = settle;
   recognition.start();
 
   return {
     stop: () => { try { recognition.stop(); } catch { /* already ended */ } },
+    // Abort even after a natural end: releasing the recognizer before a
+    // question is spoken is the sequence iOS Safari recovers from.
     cancel: () => { cancelled = true; try { recognition.abort(); } catch { /* already ended */ } },
   };
 }
@@ -116,22 +131,35 @@ export function listenOnce(Ctor: RecognitionCtor, handlers: ListenHandlers) {
 export interface SynthesisLike {
   cancel: () => void;
   speak: (utterance: unknown) => void;
+  speaking?: boolean;
+  pending?: boolean;
 }
 
 /** Talk-back with the phone's own voice. Written question always shows;
- *  this is only the audio. Returns false when the browser cannot speak. */
+ *  this is only the audio. onDone fires when the utterance ends or
+ *  errors, so the mic knows the voice has actually finished — starting
+ *  recognition while iOS is still speaking is what left the follow-up
+ *  mic deaf. Returns false when the browser cannot speak. */
 export function speakText(
   win: Record<string, unknown>,
   text: string,
+  onDone?: () => void,
 ): boolean {
   const synthesis = win.speechSynthesis as SynthesisLike | undefined;
   const Utterance = win.SpeechSynthesisUtterance as
-    (new (t: string) => { lang: string; rate: number }) | undefined;
+    (new (t: string) => {
+      lang: string; rate: number;
+      onend: (() => void) | null; onerror: (() => void) | null;
+    }) | undefined;
   if (!synthesis || !Utterance || !text.trim()) return false;
   synthesis.cancel();
   const utterance = new Utterance(text);
   utterance.lang = 'en-US';
   utterance.rate = 1;
+  let done = false;
+  const finish = () => { if (!done) { done = true; onDone?.(); } };
+  utterance.onend = finish;
+  utterance.onerror = finish;
   synthesis.speak(utterance);
   return true;
 }
@@ -140,16 +168,47 @@ export function stopSpeaking(win: Record<string, unknown>): void {
   (win.speechSynthesis as SynthesisLike | undefined)?.cancel();
 }
 
+export function synthesisBusy(win: Record<string, unknown>): boolean {
+  const synthesis = win.speechSynthesis as SynthesisLike | undefined;
+  return Boolean(synthesis && (synthesis.speaking || synthesis.pending));
+}
+
+/**
+ * The gate before every mic tap. If a question is still being spoken
+ * (tracked by its utterance, or the browser says so), cancel it and
+ * report 'stopped-question': the caller must NOT start recognition in
+ * that same tap. iOS cancel() is asynchronous and the audio session is
+ * still playback, so a recognizer started in the same breath hears
+ * nothing and ends with no-speech (Jake's phone, 2026-12-13). The next
+ * tap is a fresh user gesture with the voice fully stopped, which also
+ * keeps Safari's gesture requirement — no timers, no auto-restart.
+ */
+export function listenGate(
+  win: Record<string, unknown>,
+  trackedSpeaking: boolean,
+): 'ready' | 'stopped-question' {
+  if (!trackedSpeaking && !synthesisBusy(win)) return 'ready';
+  stopSpeaking(win);
+  return 'stopped-question';
+}
+
+let primed = false;
+
 /**
  * iOS only lets speechSynthesis talk after a user gesture, and the
  * follow-up question arrives after a network round trip — outside the
- * tap. Speaking a silent beat inside the mic tap unlocks it.
+ * tap. Speaking a silent beat inside the first mic tap unlocks it.
+ * Once per page, and the caller never primes on an answer tap: queuing
+ * even a silent utterance right before recognition puts the audio
+ * session back into playback on the exact tap that needs the mic.
  */
 export function primeSpeech(win: Record<string, unknown>): void {
+  if (primed) return;
   const synthesis = win.speechSynthesis as SynthesisLike | undefined;
   const Utterance = win.SpeechSynthesisUtterance as
     (new (t: string) => { volume: number }) | undefined;
   if (!synthesis || !Utterance) return;
+  primed = true;
   const utterance = new Utterance(' ');
   utterance.volume = 0;
   synthesis.speak(utterance);

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { Button } from '../ui/button';
 import {
-  listenOnce, primeSpeech, recognitionCtor, speakText, stopSpeaking,
+  listenGate, listenOnce, primeSpeech, recognitionCtor, speakText, stopSpeaking,
 } from '../../lib/speech';
 
 /**
@@ -26,21 +26,59 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   const [listening, setListening] = useState(false);
   const [heard, setHeard] = useState('');
   const [review, setReview] = useState<string | null>(null);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<{ message: string; code: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [speaking, setSpeaking] = useState(false);
   const [soundOn, setSoundOn] = useState(() => localStorage.getItem(SOUND_KEY) !== 'off');
   const sessionRef = useRef<{ stop: () => void; cancel: () => void } | null>(null);
   const questionRef = useRef<HTMLElement>(null);
   const spokenRef = useRef<string | null>(null);
+  const speakingRef = useRef(false);
+  const speechTokenRef = useRef(0);
+  const listeningRef = useRef(false);
+
+  const win = () => window as unknown as Record<string, unknown>;
+  const markSpeaking = (on: boolean) => { speakingRef.current = on; setSpeaking(on); };
+
+  // Speak a question the iOS-safe way: release the recognizer that heard
+  // the meal BEFORE any audio plays, and track the utterance to its real
+  // end. A recognizer kept alive across TTS, or started while the voice
+  // is still talking, is deaf on iPhone Safari (WebKit bug 321436;
+  // Jake's phone, 2026-12-13: the follow-up mic never heard him).
+  const speakQuestion = (text: string) => {
+    sessionRef.current?.cancel();
+    sessionRef.current = null;
+    listeningRef.current = false; setListening(false);
+    const token = speechTokenRef.current + 1;
+    speechTokenRef.current = token;
+    markSpeaking(true);
+    const started = speakText(win(), text, () => {
+      if (speechTokenRef.current === token) markSpeaking(false);
+    });
+    if (!started) markSpeaking(false);
+  };
+
+  const silence = () => {
+    speechTokenRef.current += 1;
+    stopSpeaking(win());
+    markSpeaking(false);
+  };
 
   // A new question: bring it into view (no scroll hunting) and read it
   // aloud once. The written card is the truth either way.
   useEffect(() => {
     if (!question) { spokenRef.current = null; return; }
     questionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (soundOn && spokenRef.current !== question) {
+    if (spokenRef.current !== question) {
       spokenRef.current = question;
-      speakText(window as unknown as Record<string, unknown>, question);
+      // Release the meal recognizer either way; speak only after it.
+      // Only on a new question, so muting mid-answer cannot kill the mic.
+      sessionRef.current?.cancel();
+      sessionRef.current = null;
+      if (soundOn) speakQuestion(question);
     }
+    // speakQuestion is stable enough for this effect; question drives it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [question, soundOn]);
 
   // Leaving the screen mid-sentence must not leave the mic or voice on.
@@ -50,25 +88,42 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   }, []);
 
   const start = () => {
-    const Ctor = recognitionCtor(window as unknown as Record<string, unknown>);
-    if (!Ctor || listening || busy) return;
-    stopSpeaking(window as unknown as Record<string, unknown>); // never talk over the mic
-    primeSpeech(window as unknown as Record<string, unknown>);
-    setVoiceError(null); setReview(null); setHeard(''); setListening(true);
+    const Ctor = recognitionCtor(win());
+    if (!Ctor || listeningRef.current || busy) return;
+    // If the question is still being read aloud, this tap only stops it.
+    // Starting the mic in the same tap is exactly what iOS would not
+    // hear; the next tap is a fresh gesture with the voice stopped.
+    if (listenGate(win(), speakingRef.current) === 'stopped-question') {
+      speechTokenRef.current += 1;
+      markSpeaking(false);
+      setVoiceError(null);
+      setNotice('Question stopped. Tap the microphone again and answer.');
+      return;
+    }
+    // Silent TTS unlock only on the first, meal tap — never on an answer
+    // tap, where queuing an utterance can steal the audio session back.
+    if (!question) primeSpeech(win());
+    setVoiceError(null); setNotice(null); setReview(null); setHeard('');
+    listeningRef.current = true; setListening(true);
+    const finishListening = () => { listeningRef.current = false; setListening(false); };
     try {
       sessionRef.current = listenOnce(Ctor, {
         onTranscript: setHeard,
-        onDone: (text) => { setListening(false); setHeard(''); setReview(text); },
-        onError: (message) => { setListening(false); setVoiceError(message); },
+        onDone: (text) => { finishListening(); setHeard(''); setReview(text); },
+        onError: (message, code) => { finishListening(); setVoiceError({ message, code }); },
       });
     } catch {
-      setListening(false);
-      setVoiceError('Voice did not start. Type what you ate below instead.');
+      finishListening();
+      setVoiceError({
+        message: 'Voice did not start. Type what you ate below instead.', code: 'start-threw',
+      });
     }
   };
 
   const cancel = () => {
     sessionRef.current?.cancel();
+    sessionRef.current = null;
+    listeningRef.current = false;
     setListening(false); setHeard(''); setReview(null);
   };
 
@@ -76,7 +131,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     const next = !soundOn;
     setSoundOn(next);
     localStorage.setItem(SOUND_KEY, next ? 'on' : 'off');
-    if (!next) stopSpeaking(window as unknown as Record<string, unknown>);
+    if (!next) silence();
   };
 
   const micButton = (label: string, hint: string) => (
@@ -152,7 +207,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
           <div className="flex gap-1.5">
             {soundOn && (
               <button type="button" aria-label="Hear the question again"
-                onClick={() => speakText(window as unknown as Record<string, unknown>, question)}
+                onClick={() => speakQuestion(question)}
                 className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
                 <RotateCcw className="w-4.5 h-4.5 text-[var(--sazon-burgundy)]" />
               </button>
@@ -173,10 +228,16 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
         <div className="mt-4">
           {listening ? listeningCard
             : review !== null ? reviewCard
-            : supported ? micButton('Tap and answer', 'Or type your answer below')
+            : supported ? micButton('Tap and answer', speaking ? 'Tap to stop the question, then tap again' : 'Or type your answer below')
             : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type your answer below.</p>}
         </div>
-        {voiceError && <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">{voiceError}</p>}
+        {notice && <p className="text-sm font-semibold text-[var(--sazon-espresso)] leading-relaxed mt-3" role="status">{notice}</p>}
+        {voiceError && (
+          <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">
+            {voiceError.message}{' '}
+            <span className="text-[11px] font-medium text-[var(--sazon-faint)]">(voice: {voiceError.code})</span>
+          </p>
+        )}
       </section>
     );
   }
@@ -193,7 +254,13 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
               Voice isn't available in this browser — type what you ate below.
             </p>
           )}
-      {voiceError && <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">{voiceError}</p>}
+      {notice && <p className="text-sm font-semibold text-[var(--sazon-espresso)] leading-relaxed mt-3" role="status">{notice}</p>}
+        {voiceError && (
+          <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">
+            {voiceError.message}{' '}
+            <span className="text-[11px] font-medium text-[var(--sazon-faint)]">(voice: {voiceError.code})</span>
+          </p>
+        )}
       {supported && !listening && review === null && (
         <p className="text-[11.5px] text-[var(--sazon-faint)] mt-2 px-1">
           Your browser turns speech into text; we only get the words, never a recording.
