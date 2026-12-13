@@ -54,6 +54,19 @@ function normalizePhotoResult(input = {}) {
  * @param {string} mealType  - 'breakfast' | 'lunch' | 'dinner' | 'snack'
  * @returns {{ done: boolean, reply: string, items?: [...] }}
  */
+/** Follow-ups are for material gaps only, and they end: two questions
+ *  max, then the best honest estimate (every item stays editable in the
+ *  app before logging). A voice conversation that interrogates is worse
+ *  than typing. */
+function followUpRules(history) {
+  const asked = (Array.isArray(history) ? history : [])
+    .filter((m) => m && m.role === 'assistant').length;
+  if (asked >= 2) {
+    return `You have already asked ${asked} follow-up questions. Do NOT ask another. Call ready_to_log now with your best estimate from everything stated so far, using typical portions only where an amount is still missing — the user can correct every amount before logging.`;
+  }
+  return `You may ask at most ${2 - asked} more follow-up question${asked === 1 ? '' : 's'}, and only when the answer would materially change the calories or macros (a missing portion, restaurant vs homemade, fried vs grilled, drinks). Never ask about details that barely move the numbers.`;
+}
+
 const chatAndParseLog = async (message, history, mealType, todayConsumed = { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }, images = []) => {
   console.log('[aiService] chatAndParseLog called', { mealType, imageCount: images?.length || 0 });
   const hasImages = Array.isArray(images) && images.length > 0;
@@ -65,7 +78,8 @@ BEHAVIOUR:
 - If the description already has enough specificity (e.g. "30g oats", "Big Mac", "170g grilled chicken with 200g white rice"), immediately call ready_to_log — do NOT ask unnecessary questions.
 - Ask only ONE question at a time. Keep it to a single short sentence.
 - When calling ready_to_log, break composite meals into their main components (e.g. a cheeseburger → beef patty, bun, cheese, condiments).
-- Be warm and natural — like a helpful coach, not a form.
+- Be warm and natural — like a helpful coach, not a form. The user may be speaking, and your question may be read aloud: one plain spoken sentence, no lists, no markdown.
+- ${followUpRules(history)}
 
 IMAGES:
 - The user may attach photos of their food. When images are present, identify every visible component, estimate portion size from visual cues (plate size, utensils, hands, packaging), and note preparation method (grilled, fried, raw, etc.).
@@ -353,4 +367,4 @@ COOKED macro references (per 100g cooked weight):
 };
 
 module.exports = { chatAndParseLog, photoOnlyParseLog, parseNaturalMealLog,
-  DRINK_RULES, PHOTO_CLARITY_RULES, PHOTO_MAX_OUTPUT_TOKENS, normalizePhotoResult };
+  DRINK_RULES, PHOTO_CLARITY_RULES, PHOTO_MAX_OUTPUT_TOKENS, normalizePhotoResult, followUpRules };

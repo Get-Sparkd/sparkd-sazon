@@ -16,6 +16,7 @@ import { StagedMeal } from '../components/log-food/StagedMeal';
 import { SaveRecipeDialog } from '../components/log-food/MyRecipes';
 import { LoggedMeals } from '../components/log-food/LoggedMeals';
 import { BarcodeScanner } from '../components/log-food/BarcodeScanner';
+import { VoiceDescribe } from '../components/log-food/VoiceDescribe';
 import { useApp } from '../context/AppContext';
 import type { FoodItem, Meal } from '../types';
 import {
@@ -155,6 +156,8 @@ export function LogFood() {
   const choice = choices.find((c) => c.key === choiceKey) ?? choices[0] ?? null;
 
   const pick = (next: Choice) => {
+    // A half-finished AI conversation belongs to the old meal, not this one.
+    if (next.key !== choiceKey) { historyRef.current = []; setQuestion(null); }
     setChoiceKey(next.key);
     const p = new URLSearchParams(params);
     p.set('date', date); p.set('mealType', next.type);
@@ -217,7 +220,7 @@ export function LogFood() {
     else void sazonService.getToday(date).then(setDay).catch(() => {});
     setStaged([]);
     setQuery(''); setFoods([]); setSearched(''); setSearchError(null);
-    setDescribeText(''); setDescribeNote(null); setDescribeError(null);
+    setDescribeText(''); setDescribeNote(null); setDescribeError(null); setQuestion(null);
     historyRef.current = [];
     void mealService.getMealsForDate(date).then(setMeals).catch(() => {});
     void loadFastPaths();
@@ -253,6 +256,9 @@ export function LogFood() {
   const [describeBusy, setDescribeBusy] = useState(false);
   const [describeNote, setDescribeNote] = useState<string | null>(null);
   const [describeError, setDescribeError] = useState<string | null>(null);
+  // The AI's follow-up, shown big and read aloud (VoiceDescribe) — never
+  // a small note under the box. History carries the meal across answers.
+  const [question, setQuestion] = useState<string | null>(null);
   const historyRef = useRef<ChatMessage[]>([]);
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
@@ -271,8 +277,8 @@ export function LogFood() {
     setTimeout(() => document.getElementById('staged-meal')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
-  const describe = async () => {
-    const message = describeText.trim();
+  const describe = async (spoken?: string) => {
+    const message = (spoken ?? describeText).trim();
     if (!message || describeBusy || !choice) return;
     setDescribeBusy(true); setDescribeError(null); setDescribeNote(null);
     try {
@@ -280,9 +286,12 @@ export function LogFood() {
       historyRef.current = [...historyRef.current,
         { role: 'user', content: message }, { role: 'assistant', content: result.reply }];
       setDescribeText('');
-      if (result.done && result.items?.length) stageAiItems(result.items);
-      else setDescribeNote(result.reply || 'Tell me a little more about what you ate.');
+      if (result.done && result.items?.length) { setQuestion(null); stageAiItems(result.items); }
+      else setQuestion(result.reply || 'Tell me a little more about what you ate.');
     } catch (e) {
+      // Her words survive a failed call — spoken or typed, they are back
+      // in the box, and the question she was answering stays up.
+      setDescribeText(message);
       setDescribeError(e instanceof Error
         ? (/search/i.test(e.message) ? e.message : `${e.message} You can search for the foods below instead.`)
         : 'That did not work. Search for the foods below instead.');
@@ -535,14 +544,18 @@ export function LogFood() {
           <h2 className="sazon-display text-[19px] text-[var(--sazon-espresso)] flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-[var(--sazon-burgundy)]" /> Describe it
           </h2>
-          <p className="text-[13px] text-[var(--sazon-muted)] mt-0.5">Words or a photo of your plate and drinks — AI estimates it, you correct it before logging.</p>
-          <div className="flex gap-2 mt-2.5">
+          <p className="text-[13px] text-[var(--sazon-muted)] mt-0.5">Say it, type it, or snap your plate and drinks — AI estimates it, you correct it before logging.</p>
+          <div className="mt-3">
+            <VoiceDescribe slotLabel={slotLabel} question={question} busy={describeBusy}
+              onSubmit={(text) => void describe(text)} />
+          </div>
+          <div className="flex gap-2 mt-3">
             <Input value={describeText} onChange={(e) => setDescribeText(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void describe(); }}
-              placeholder={`What did you have for ${slotLabel.toLowerCase()}?`} aria-label="Describe your meal"
+              placeholder={question ? 'Type your answer…' : `Or type: what did you have for ${slotLabel.toLowerCase()}?`} aria-label="Describe your meal"
               className="flex-1 h-12 rounded-[16px] bg-[var(--sazon-surface)] border-[var(--sazon-border-soft)] text-[15px]" />
             <Button disabled={!describeText.trim() || describeBusy} onClick={() => void describe()} className="h-12 px-5">
-              {describeBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Add'}
+              {describeBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : question ? 'Send' : 'Add'}
             </Button>
           </div>
           <div className="flex gap-4 mt-2.5">

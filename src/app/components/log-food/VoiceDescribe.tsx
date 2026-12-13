@@ -1,0 +1,204 @@
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, Mic, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-react';
+import { Button } from '../ui/button';
+import {
+  listenOnce, primeSpeech, recognitionCtor, speakText, stopSpeaking,
+} from '../../lib/speech';
+
+/**
+ * The obvious microphone (Jake, 2026-12-12): a big leopard button at the
+ * top of Describe it — tap, tell the AI what you ate, check the words,
+ * send. When the AI has a follow-up question it takes over this spot as a
+ * large written card, read aloud in the phone's own voice, with the same
+ * big microphone to answer. Typing below always works; voice is the fast
+ * path, never the only one.
+ */
+
+const SOUND_KEY = 'sazon-voice-questions';
+
+export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
+  slotLabel: string;
+  question: string | null;
+  busy: boolean;
+  onSubmit: (text: string) => void;
+}) {
+  const supported = recognitionCtor(window as unknown as Record<string, unknown>) !== null;
+  const [listening, setListening] = useState(false);
+  const [heard, setHeard] = useState('');
+  const [review, setReview] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [soundOn, setSoundOn] = useState(() => localStorage.getItem(SOUND_KEY) !== 'off');
+  const sessionRef = useRef<{ stop: () => void; cancel: () => void } | null>(null);
+  const questionRef = useRef<HTMLElement>(null);
+  const spokenRef = useRef<string | null>(null);
+
+  // A new question: bring it into view (no scroll hunting) and read it
+  // aloud once. The written card is the truth either way.
+  useEffect(() => {
+    if (!question) { spokenRef.current = null; return; }
+    questionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (soundOn && spokenRef.current !== question) {
+      spokenRef.current = question;
+      speakText(window as unknown as Record<string, unknown>, question);
+    }
+  }, [question, soundOn]);
+
+  // Leaving the screen mid-sentence must not leave the mic or voice on.
+  useEffect(() => () => {
+    sessionRef.current?.cancel();
+    stopSpeaking(window as unknown as Record<string, unknown>);
+  }, []);
+
+  const start = () => {
+    const Ctor = recognitionCtor(window as unknown as Record<string, unknown>);
+    if (!Ctor || listening || busy) return;
+    stopSpeaking(window as unknown as Record<string, unknown>); // never talk over the mic
+    primeSpeech(window as unknown as Record<string, unknown>);
+    setVoiceError(null); setReview(null); setHeard(''); setListening(true);
+    try {
+      sessionRef.current = listenOnce(Ctor, {
+        onTranscript: setHeard,
+        onDone: (text) => { setListening(false); setHeard(''); setReview(text); },
+        onError: (message) => { setListening(false); setVoiceError(message); },
+      });
+    } catch {
+      setListening(false);
+      setVoiceError('Voice did not start. Type what you ate below instead.');
+    }
+  };
+
+  const cancel = () => {
+    sessionRef.current?.cancel();
+    setListening(false); setHeard(''); setReview(null);
+  };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    localStorage.setItem(SOUND_KEY, next ? 'on' : 'off');
+    if (!next) stopSpeaking(window as unknown as Record<string, unknown>);
+  };
+
+  const micButton = (label: string, hint: string) => (
+    <button type="button" onClick={start} disabled={busy}
+      aria-label={label}
+      className="sazon-leopard-cta w-full min-h-[84px] rounded-[22px] px-5 py-4 flex items-center gap-4 text-left disabled:opacity-60">
+      <span className="w-14 h-14 rounded-full bg-white/95 grid place-items-center flex-shrink-0 shadow">
+        <Mic className="w-8 h-8 text-[var(--sazon-burgundy)]" aria-hidden />
+      </span>
+      <span className="min-w-0">
+        <span className="block text-[19px] font-extrabold leading-tight">{label}</span>
+        <span className="block text-[13px] font-semibold opacity-90 mt-0.5">{hint}</span>
+      </span>
+    </button>
+  );
+
+  const listeningCard = (
+    <div className="rounded-[22px] border-2 border-[var(--sazon-burgundy)] bg-[#F7ECEF] p-4" role="status">
+      <p className="flex items-center gap-2.5 text-[17px] font-extrabold text-[var(--sazon-burgundy-deep)]">
+        <span className="relative flex w-3.5 h-3.5" aria-hidden>
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--sazon-burgundy)] opacity-60" />
+          <span className="relative inline-flex rounded-full w-3.5 h-3.5 bg-[var(--sazon-burgundy)]" />
+        </span>
+        Listening… just say what you ate
+      </p>
+      <p className="text-[17px] leading-relaxed text-[var(--sazon-espresso)] mt-2.5 min-h-[52px]" aria-live="polite">
+        {heard || <span className="text-[var(--sazon-muted)]">“Two eggs, sourdough toast with butter, and a latte…”</span>}
+      </p>
+      <div className="flex gap-2 mt-3">
+        <Button variant="exotic" size="lg" className="flex-1" onClick={() => sessionRef.current?.stop()}>
+          <Square className="w-4 h-4" /> Done talking
+        </Button>
+        <Button size="lg" variant="outline" onClick={cancel} aria-label="Cancel voice">
+          <X className="w-5 h-5" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  const reviewCard = review !== null && (
+    <div className="rounded-[22px] border border-[var(--sazon-border)] bg-[var(--sazon-surface)] p-4">
+      <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-burgundy)]">
+        Here's what I heard — fix anything
+      </p>
+      <textarea value={review} onChange={(e) => setReview(e.target.value)} rows={3}
+        aria-label="What you said, editable"
+        className="w-full mt-2 rounded-[16px] border border-[var(--sazon-border-soft)] bg-white px-3.5 py-3 text-[16px] leading-relaxed text-[var(--sazon-espresso)]" />
+      <div className="flex gap-2 mt-3">
+        <Button variant="exotic" size="lg" className="flex-1"
+          disabled={!review.trim() || busy}
+          onClick={() => { const text = review.trim(); setReview(null); onSubmit(text); }}>
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+          {question ? 'Send answer' : "That's right — add it"}
+        </Button>
+        <Button size="lg" variant="outline" onClick={start} aria-label="Say it again">
+          <RotateCcw className="w-5 h-5" />
+        </Button>
+        <Button size="lg" variant="outline" onClick={cancel} aria-label="Throw that away">
+          <X className="w-5 h-5" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  if (question) {
+    return (
+      <section ref={questionRef} aria-label="One quick question"
+        className="rounded-[24px] border-2 border-[var(--sazon-burgundy)] bg-[#F7ECEF] p-5 shadow-[0_14px_30px_rgba(92,17,32,0.14)]">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--sazon-burgundy)]">
+            One quick question
+          </p>
+          <div className="flex gap-1.5">
+            {soundOn && (
+              <button type="button" aria-label="Hear the question again"
+                onClick={() => speakText(window as unknown as Record<string, unknown>, question)}
+                className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
+                <RotateCcw className="w-4.5 h-4.5 text-[var(--sazon-burgundy)]" />
+              </button>
+            )}
+            <button type="button" onClick={toggleSound}
+              aria-label={soundOn ? 'Mute spoken questions' : 'Read questions aloud'}
+              aria-pressed={soundOn}
+              className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
+              {soundOn
+                ? <Volume2 className="w-5 h-5 text-[var(--sazon-burgundy)]" />
+                : <VolumeX className="w-5 h-5 text-[var(--sazon-muted)]" />}
+            </button>
+          </div>
+        </div>
+        <p className="sazon-display text-[24px] leading-[1.25] text-[var(--sazon-espresso)] mt-2" aria-live="polite">
+          {question}
+        </p>
+        <div className="mt-4">
+          {listening ? listeningCard
+            : review !== null ? reviewCard
+            : supported ? micButton('Tap and answer', 'Or type your answer below')
+            : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type your answer below.</p>}
+        </div>
+        {voiceError && <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">{voiceError}</p>}
+      </section>
+    );
+  }
+
+  return (
+    <div>
+      {listening ? listeningCard
+        : review !== null ? reviewCard
+        : supported
+          ? micButton('Tap and tell me what you ate', `Say your ${slotLabel.toLowerCase()} out loud — no typing`)
+          : (
+            <p className="rounded-[18px] bg-[var(--sazon-taupe-soft)] px-4 py-3 text-sm font-semibold text-[var(--sazon-espresso)] flex items-center gap-2.5">
+              <Mic className="w-5 h-5 text-[var(--sazon-muted)] flex-shrink-0" aria-hidden />
+              Voice isn't available in this browser — type what you ate below.
+            </p>
+          )}
+      {voiceError && <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">{voiceError}</p>}
+      {supported && !listening && review === null && (
+        <p className="text-[11.5px] text-[var(--sazon-faint)] mt-2 px-1">
+          Your browser turns speech into text; we only get the words, never a recording.
+        </p>
+      )}
+    </div>
+  );
+}
