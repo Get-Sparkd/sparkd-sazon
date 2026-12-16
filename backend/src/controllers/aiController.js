@@ -1,4 +1,5 @@
 const aiService = require('../services/aiService');
+const { transcribeAudio } = require('../services/ai/transcribe');
 const Meal = require('../models/Meal');
 const mixpanel = require('../config/mixpanel');
 
@@ -129,4 +130,24 @@ const logFromDescription = async (req, res, next) => {
   }
 };
 
-module.exports = { logFromDescription, logChat, logPhoto };
+// @desc    Turn a short voice clip into text (recorder fallback for the
+//          mic where the browser cannot transcribe, e.g. iPhone home-screen app)
+// @route   POST /api/v1/ai/transcribe  (multipart, field "audio")
+// @access  Private
+const transcribe = async (req, res, next) => {
+  try {
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      return res.status(400).json({ success: false, message: 'No audio was received. Try again, or type it below.' });
+    }
+    const text = await transcribeAudio({ buffer: file.buffer, mediaType: file.mimetype });
+    res.status(200).json({ success: true, data: { text } });
+  } catch (error) {
+    if (error.statusCode === 503) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
+    next(error);
+  }
+};
+
+module.exports = { logFromDescription, logChat, logPhoto, transcribe };

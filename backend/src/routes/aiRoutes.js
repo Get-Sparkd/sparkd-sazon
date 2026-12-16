@@ -15,6 +15,13 @@ try {
   photoUpload = upload.fields([{ name: 'photos', maxCount: 5 }]);
 } catch (_) {}
 
+// One short voice clip (about 30 seconds max on the phone; 10 MB cap).
+let audioUpload = (_req, _res, next) => next();
+try {
+  const multer = require('multer');
+  audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } }).single('audio');
+} catch (_) {}
+
 router.use(protect);
 router.use(tenantIsolation);
 router.use(requireEntitlement); // paywall: client data, same gate as /sazon
@@ -27,5 +34,8 @@ router.post('/log-chat', photoUpload, aiController.logChat);
 
 // POST /api/v1/ai/log-photo - One-shot photo-only meal logging
 router.post('/log-photo', photoUpload, aiController.logPhoto);
+
+// POST /api/v1/ai/transcribe - Voice clip to text when the browser can't transcribe
+router.post('/transcribe', audioUpload, aiController.transcribe);
 
 module.exports = router;

@@ -1,5 +1,6 @@
 import { apiClient } from './api';
 import { shrinkPhotos } from './photoUpload';
+import { audioFileName } from '../lib/speech';
 
 /** AI for the food logger only: describe a meal, or photograph it. */
 
@@ -78,5 +79,14 @@ export const aiService = {
     });
     if (!response.data?.items) throw new Error(response.message || 'Failed to parse meal');
     return response.data.items;
+  },
+
+  /** Voice clip to text, for phones where the browser can't transcribe
+   *  (the iPhone home-screen app). The server keeps nothing. */
+  async transcribe(audio: Blob): Promise<string> {
+    const form = new FormData();
+    form.append('audio', audio, audioFileName(audio.type));
+    const response = await apiClient.postForm<{ text: string }>('/ai/transcribe', form);
+    return (response.data?.text ?? '').trim();
   },
 };

@@ -213,3 +213,174 @@ export function primeSpeech(win: Record<string, unknown>): void {
   utterance.volume = 0;
   synthesis.speak(utterance);
 }
+
+/* ── Recorder fallback ────────────────────────────────────────────────
+ * Where the browser can't transcribe (no Web Speech API, or the app is
+ * opened from the iPhone home screen, where Apple's recognizer is
+ * unreliable and often silently deaf), the phone records one short clip
+ * with the normal mic permission and our server turns it into text. The
+ * clip is sent once and never stored.
+ */
+
+export type VoiceMode = 'browser' | 'recorder' | 'none';
+
+interface NavigatorLike {
+  userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
+  standalone?: boolean;
+  mediaDevices?: { getUserMedia?: (c: { audio: boolean }) => Promise<MediaStreamLike> };
+}
+interface MediaStreamLike { getTracks: () => { stop: () => void }[] }
+
+function nav(win: Record<string, unknown>): NavigatorLike {
+  return (win.navigator ?? {}) as NavigatorLike;
+}
+
+export function isIOS(win: Record<string, unknown>): boolean {
+  const n = nav(win);
+  const ua = n.userAgent ?? '';
+  return /iPhone|iPad|iPod/.test(ua)
+    || (n.platform === 'MacIntel' && (n.maxTouchPoints ?? 0) > 1); // iPadOS
+}
+
+/** Opened from the home-screen icon (display: standalone). */
+export function isInstalledApp(win: Record<string, unknown>): boolean {
+  if (nav(win).standalone === true) return true;
+  const mm = win.matchMedia as ((q: string) => { matches: boolean }) | undefined;
+  try { return Boolean(mm?.('(display-mode: standalone)').matches); } catch { return false; }
+}
+
+export function canRecord(win: Record<string, unknown>): boolean {
+  return typeof win.MediaRecorder === 'function'
+    && typeof nav(win).mediaDevices?.getUserMedia === 'function';
+}
+
+/** Which mic this device gets. Browser speech where it works (free, no
+ *  upload); the recorder on the iPhone home-screen app and anywhere the
+ *  browser has no recognizer; 'none' only when neither exists. */
+export function voiceMode(win: Record<string, unknown>): VoiceMode {
+  const recognizer = recognitionCtor(win) !== null;
+  const recorder = canRecord(win);
+  if (recorder && (!recognizer || (isIOS(win) && isInstalledApp(win)))) return 'recorder';
+  if (recognizer) return 'browser';
+  return 'none';
+}
+
+/** Browser recognizer errors that mean "this recognizer can't work here"
+ *  rather than "she didn't say anything": worth retrying with the recorder. */
+export function recognizerUnavailable(code: string): boolean {
+  return code === 'service-not-allowed' || code === 'network' || code === 'start-threw'
+    || code === 'language-not-supported';
+}
+
+const RECORDER_TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+
+export function pickRecorderType(win: Record<string, unknown>): string {
+  const MR = win.MediaRecorder as { isTypeSupported?: (t: string) => boolean } | undefined;
+  for (const t of RECORDER_TYPES) {
+    try { if (MR?.isTypeSupported?.(t)) return t; } catch { /* keep looking */ }
+  }
+  return '';
+}
+
+export function recorderErrorCode(err: unknown): string {
+  const name = (err as { name?: string } | null)?.name ?? '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'not-allowed';
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'audio-capture';
+  if (name === 'NotReadableError') return 'audio-capture';
+  return 'record-failed';
+}
+
+export interface RecordHandlers {
+  onStarted: () => void;
+  onAudio: (audio: Blob) => void;
+  onError: (message: string, code: string) => void;
+}
+
+interface RecorderLike {
+  mimeType?: string;
+  state: string;
+  ondataavailable: ((e: { data: Blob }) => void) | null;
+  onstop: (() => void) | null;
+  onerror: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+/** Longest clip: a meal fits in 30 seconds and it keeps uploads small. */
+export const MAX_RECORD_MS = 30_000;
+
+/**
+ * One tap, one clip. getUserMedia is called inside the tap (iOS needs the
+ * gesture). stop() keeps the clip and hands it to onAudio; cancel()
+ * throws it away. The mic is always released when the clip ends.
+ */
+export function recordOnce(win: Record<string, unknown>, handlers: RecordHandlers) {
+  const MR = win.MediaRecorder as new (s: MediaStreamLike, o?: { mimeType: string }) => RecorderLike;
+  const timers = win as unknown as {
+    setTimeout: (f: () => void, ms: number) => unknown; clearTimeout: (t: unknown) => void;
+  };
+  let stream: MediaStreamLike | null = null;
+  let recorder: RecorderLike | null = null;
+  let cancelled = false;
+  let stopRequested = false;
+  let limit: unknown = null;
+  const chunks: Blob[] = [];
+
+  const release = () => {
+    if (limit !== null) { timers.clearTimeout(limit); limit = null; }
+    stream?.getTracks().forEach((t) => { try { t.stop(); } catch { /* gone */ } });
+    stream = null;
+  };
+  const stopRecorder = () => {
+    stopRequested = true;
+    if (recorder && recorder.state !== 'inactive') {
+      try { recorder.stop(); } catch { release(); }
+    } else {
+      release();
+    }
+  };
+
+  nav(win).mediaDevices!.getUserMedia!({ audio: true }).then((s) => {
+    stream = s;
+    if (cancelled) { release(); return; }
+    const type = pickRecorderType(win);
+    recorder = type ? new MR(s, { mimeType: type }) : new MR(s);
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    recorder.onerror = () => {
+      release();
+      if (!cancelled) handlers.onError(speechErrorMessage('record-failed'), 'record-failed');
+    };
+    recorder.onstop = () => {
+      release();
+      if (cancelled) return;
+      const mime = recorder?.mimeType || type || 'audio/webm';
+      const blob = new Blob(chunks, { type: mime });
+      if (blob.size === 0) { handlers.onError(speechErrorMessage('no-speech'), 'no-speech'); return; }
+      handlers.onAudio(blob);
+    };
+    recorder.start();
+    limit = timers.setTimeout(stopRecorder, MAX_RECORD_MS);
+    handlers.onStarted();
+    if (stopRequested) stopRecorder(); // Done tapped before the mic opened
+  }).catch((err: unknown) => {
+    release();
+    if (cancelled) return;
+    const code = recorderErrorCode(err);
+    handlers.onError(speechErrorMessage(code), code);
+  });
+
+  return {
+    stop: stopRecorder,
+    cancel: () => { cancelled = true; stopRecorder(); },
+  };
+}
+
+/** File extension the server and transcription APIs recognise. */
+export function audioFileName(type: string): string {
+  if (type.includes('mp4') || type.includes('aac') || type.includes('m4a')) return 'voice.m4a';
+  if (type.includes('ogg')) return 'voice.ogg';
+  if (type.includes('wav')) return 'voice.wav';
+  return 'voice.webm';
+}

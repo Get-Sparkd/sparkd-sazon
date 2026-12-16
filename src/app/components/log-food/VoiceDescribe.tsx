@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { Button } from '../ui/button';
 import {
-  listenGate, listenOnce, primeSpeech, recognitionCtor, speakText, stopSpeaking,
+  canRecord, listenGate, listenOnce, primeSpeech, recognitionCtor, recognizerUnavailable,
+  recordOnce, speakText, speechErrorMessage, stopSpeaking, voiceMode,
 } from '../../lib/speech';
+import { aiService } from '../../services/aiService';
 
 /**
  * The obvious microphone (Jake, 2026-12-12): a big leopard button at the
@@ -22,7 +24,11 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   busy: boolean;
   onSubmit: (text: string) => void;
 }) {
-  const supported = recognitionCtor(window as unknown as Record<string, unknown>) !== null;
+  // Browser speech where it works; the recorder (clip -> our server ->
+  // text) on the iPhone home-screen app and browsers with no recognizer.
+  const [mode, setMode] = useState(() => voiceMode(window as unknown as Record<string, unknown>));
+  const supported = mode !== 'none';
+  const [transcribing, setTranscribing] = useState(false);
   const [listening, setListening] = useState(false);
   const [heard, setHeard] = useState('');
   const [review, setReview] = useState<string | null>(null);
@@ -87,9 +93,38 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     stopSpeaking(window as unknown as Record<string, unknown>);
   }, []);
 
+  const startRecorder = () => {
+    setVoiceError(null); setNotice(null); setReview(null); setHeard('');
+    listeningRef.current = true; setListening(true);
+    const finishListening = () => { listeningRef.current = false; setListening(false); };
+    sessionRef.current = recordOnce(win(), {
+      onStarted: () => {},
+      onAudio: async (audio) => {
+        finishListening();
+        sessionRef.current = null;
+        setTranscribing(true);
+        try {
+          const text = await aiService.transcribe(audio);
+          if (text) setReview(text);
+          else setVoiceError({ message: speechErrorMessage('no-speech'), code: 'no-speech' });
+        } catch (err) {
+          setVoiceError({
+            message: err instanceof Error && err.message
+              ? `${err.message.replace(/\.?$/, '.')} You can type it below.`
+              : speechErrorMessage('transcribe-failed'),
+            code: 'transcribe-failed',
+          });
+        } finally {
+          setTranscribing(false);
+        }
+      },
+      onError: (message, code) => { finishListening(); sessionRef.current = null; setVoiceError({ message, code }); },
+    });
+  };
+
   const start = () => {
-    const Ctor = recognitionCtor(win());
-    if (!Ctor || listeningRef.current || busy) return;
+    if (listeningRef.current || busy || transcribing) return;
+    if (mode === 'none') return;
     // If the question is still being read aloud, this tap only stops it.
     // Starting the mic in the same tap is exactly what iOS would not
     // hear; the next tap is a fresh gesture with the voice stopped.
@@ -102,7 +137,13 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     }
     // Silent TTS unlock only on the first, meal tap — never on an answer
     // tap, where queuing an utterance can steal the audio session back.
+    // Recorder first, with no silent TTS unlock in the same tap: queuing
+    // audio playback right before getUserMedia is the same audio-session
+    // fight that left the iPhone mic deaf. The question card stays written.
+    if (mode === 'recorder') { startRecorder(); return; }
     if (!question) primeSpeech(win());
+    const Ctor = recognitionCtor(win());
+    if (!Ctor) return;
     setVoiceError(null); setNotice(null); setReview(null); setHeard('');
     listeningRef.current = true; setListening(true);
     const finishListening = () => { listeningRef.current = false; setListening(false); };
@@ -110,10 +151,25 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
       sessionRef.current = listenOnce(Ctor, {
         onTranscript: setHeard,
         onDone: (text) => { finishListening(); setHeard(''); setReview(text); },
-        onError: (message, code) => { finishListening(); setVoiceError({ message, code }); },
+        onError: (message, code) => {
+          finishListening();
+          // The browser's recognizer can't work here: switch this phone to
+          // the recorder. Next tap is a fresh gesture for the mic prompt.
+          if (recognizerUnavailable(code) && canRecord(win())) {
+            setMode('recorder');
+            setNotice('Switching to a different voice method. Tap the microphone again.');
+            return;
+          }
+          setVoiceError({ message, code });
+        },
       });
     } catch {
       finishListening();
+      if (canRecord(win())) {
+        setMode('recorder');
+        setNotice('Switching to a different voice method. Tap the microphone again.');
+        return;
+      }
       setVoiceError({
         message: 'Voice did not start. Type what you ate below instead.', code: 'start-threw',
       });
@@ -135,7 +191,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   };
 
   const micButton = (label: string, hint: string) => (
-    <button type="button" onClick={start} disabled={busy}
+    <button type="button" onClick={start} disabled={busy || transcribing}
       aria-label={label}
       className="sazon-leopard-cta w-full min-h-[84px] rounded-[22px] px-5 py-4 flex items-center gap-4 text-left disabled:opacity-60">
       <span className="w-14 h-14 rounded-full bg-white/95 grid place-items-center flex-shrink-0 shadow">
@@ -155,7 +211,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--sazon-burgundy)] opacity-60" />
           <span className="relative inline-flex rounded-full w-3.5 h-3.5 bg-[var(--sazon-burgundy)]" />
         </span>
-        Listening… just say what you ate
+        {mode === 'recorder' ? 'Recording… say what you ate, then tap Done' : 'Listening… just say what you ate'}
       </p>
       <p className="text-[17px] leading-relaxed text-[var(--sazon-espresso)] mt-2.5 min-h-[52px]" aria-live="polite">
         {heard || <span className="text-[var(--sazon-muted)]">“Two eggs, sourdough toast with butter, and a latte…”</span>}
@@ -168,6 +224,13 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
           <X className="w-5 h-5" />
         </Button>
       </div>
+    </div>
+  );
+
+  const transcribingCard = (
+    <div className="rounded-[22px] border border-[var(--sazon-border)] bg-[var(--sazon-surface)] p-4 flex items-center gap-3" role="status">
+      <Loader2 className="w-5 h-5 animate-spin text-[var(--sazon-burgundy)]" aria-hidden />
+      <p className="text-[16px] font-bold text-[var(--sazon-espresso)]">Turning your words into text…</p>
     </div>
   );
 
@@ -227,6 +290,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
         </p>
         <div className="mt-4">
           {listening ? listeningCard
+            : transcribing ? transcribingCard
             : review !== null ? reviewCard
             : supported ? micButton('Tap and answer', speaking ? 'Tap to stop the question, then tap again' : 'Or type your answer below')
             : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type your answer below.</p>}
@@ -245,6 +309,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   return (
     <div>
       {listening ? listeningCard
+        : transcribing ? transcribingCard
         : review !== null ? reviewCard
         : supported
           ? micButton('Tap and tell me what you ate', `Say your ${slotLabel.toLowerCase()} out loud — no typing`)
@@ -261,9 +326,11 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
             <span className="text-[11px] font-medium text-[var(--sazon-faint)]">(voice: {voiceError.code})</span>
           </p>
         )}
-      {supported && !listening && review === null && (
+      {supported && !listening && !transcribing && review === null && (
         <p className="text-[11.5px] text-[var(--sazon-faint)] mt-2 px-1">
-          Your browser turns speech into text; we only get the words, never a recording.
+          {mode === 'recorder'
+            ? 'Your clip is turned into text, then deleted. We keep the words, never the audio.'
+            : 'Your browser turns speech into text; we only get the words, never a recording.'}
         </p>
       )}
     </div>
