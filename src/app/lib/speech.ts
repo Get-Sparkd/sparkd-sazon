@@ -128,18 +128,91 @@ export function listenOnce(Ctor: RecognitionCtor, handlers: ListenHandlers) {
   };
 }
 
+export interface BrowserVoiceLike {
+  name: string;
+  lang: string;
+  localService?: boolean;
+  default?: boolean;
+}
+
 export interface SynthesisLike {
   cancel: () => void;
   speak: (utterance: unknown) => void;
   speaking?: boolean;
   pending?: boolean;
+  getVoices?: () => BrowserVoiceLike[];
+  addEventListener?: (type: string, listener: () => void) => void;
 }
 
-/** Talk-back with the phone's own voice. Written question always shows;
- *  this is only the audio. onDone fires when the utterance ends or
- *  errors, so the mic knows the voice has actually finished — starting
- *  recognition while iOS is still speaking is what left the follow-up
- *  mic deaf. Returns false when the browser cannot speak. */
+/** Spoken copy only; the written question is never changed. */
+export function cleanSpokenText(text: string): string {
+  return String(text || '')
+    .replace(/[*_`#>]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/(\d+(?:\.\d+)?)\s*g\b/gi, '$1 grams')
+    .replace(/(\d+(?:\.\d+)?)\s*oz\b/gi, '$1 ounces')
+    .replace(/(\d+(?:\.\d+)?)\s*tbsp\b/gi, '$1 tablespoons')
+    .replace(/(\d+(?:\.\d+)?)\s*tsp\b/gi, '$1 teaspoons')
+    .replace(/(\d+(?:\.\d+)?)\s*kcal\b/gi, '$1 calories')
+    .trim();
+}
+
+const PREFERRED_VOICES = [
+  'microsoft aria', 'microsoft jenny', 'ava', 'google us english',
+  'samantha', 'allison', 'susan', 'zoe', 'nicky', 'karen', 'moira',
+];
+const AVOID_VOICES = [
+  'compact', 'espeak', 'robot', 'fred', 'albert', 'bad news', 'bahh',
+  'bells', 'boing', 'bubbles', 'cellos', 'deranged', 'hysterical',
+  'organ', 'trinoids', 'whisper', 'zarvox',
+];
+
+export function browserVoiceScore(voice: BrowserVoiceLike): number {
+  const name = String(voice.name || '').toLowerCase();
+  const lang = String(voice.lang || '').replace('_', '-').toLowerCase();
+  if (!lang.startsWith('en')) return -1000;
+  let score = lang === 'en-us' ? 60 : 25;
+  const preferred = PREFERRED_VOICES.findIndex((item) => name.includes(item));
+  if (preferred >= 0) score += 70 - preferred * 3;
+  if (/natural|neural|premium|enhanced/.test(name)) score += 45;
+  if (name.includes('google')) score += 18;
+  if (name.includes('microsoft')) score += 12;
+  if (AVOID_VOICES.some((item) => name.includes(item))) score -= 100;
+  if (voice.localService) score += 3;
+  if (voice.default) score += 1;
+  return score;
+}
+
+export function pickBrowserVoice(
+  voices: BrowserVoiceLike[],
+): BrowserVoiceLike | null {
+  const english = (voices || []).filter((voice) => browserVoiceScore(voice) > -1000);
+  if (!english.length) return null;
+  return [...english].sort((a, b) => browserVoiceScore(b) - browserVoiceScore(a))[0];
+}
+
+let cachedVoices: BrowserVoiceLike[] = [];
+let warming: SynthesisLike | null = null;
+
+/** Browsers populate voices asynchronously. Warm on screen mount so a
+ *  question never has to delay speech (or fall back to the awful default)
+ *  while waiting for voiceschanged. */
+export function warmBrowserVoices(win: Record<string, unknown>): void {
+  const synthesis = win.speechSynthesis as SynthesisLike | undefined;
+  if (!synthesis?.getVoices) return;
+  cachedVoices = synthesis.getVoices() || [];
+  if (warming === synthesis) return;
+  warming = synthesis;
+  synthesis.addEventListener?.('voiceschanged', () => {
+    cachedVoices = synthesis.getVoices?.() || [];
+  });
+}
+
+/** Browser fallback when Diana's voice is unavailable. Written question
+ *  always shows; this is only the audio. onDone fires when the utterance
+ *  ends or errors, so the mic knows the voice has actually finished —
+ *  starting recognition while iOS is still speaking is what left the
+ *  follow-up mic deaf. Returns false when the browser cannot speak. */
 export function speakText(
   win: Record<string, unknown>,
   text: string,
@@ -148,20 +221,69 @@ export function speakText(
   const synthesis = win.speechSynthesis as SynthesisLike | undefined;
   const Utterance = win.SpeechSynthesisUtterance as
     (new (t: string) => {
-      lang: string; rate: number;
+      lang: string; rate: number; pitch: number; voice: BrowserVoiceLike | null;
       onend: (() => void) | null; onerror: (() => void) | null;
     }) | undefined;
-  if (!synthesis || !Utterance || !text.trim()) return false;
+  const spoken = cleanSpokenText(text);
+  if (!synthesis || !Utterance || !spoken) return false;
+  warmBrowserVoices(win);
   synthesis.cancel();
-  const utterance = new Utterance(text);
-  utterance.lang = 'en-US';
-  utterance.rate = 1;
+  const utterance = new Utterance(spoken);
+  const voice = pickBrowserVoice(synthesis.getVoices?.() || cachedVoices);
+  if (voice) utterance.voice = voice;
+  utterance.lang = voice?.lang || 'en-US';
+  utterance.rate = 0.98;
+  utterance.pitch = 1;
   let done = false;
   const finish = () => { if (!done) { done = true; onDone?.(); } };
   utterance.onend = finish;
   utterance.onerror = finish;
   synthesis.speak(utterance);
   return true;
+}
+
+export interface QuestionPlayback { stop: () => void }
+
+/** Play Diana's generated question. Null means playback never started
+ *  (autoplay blocked or no Audio), so the caller can use the browser
+ *  voice. Once started, onDone fires exactly once on end or error. */
+export async function playQuestionAudio(
+  win: Record<string, unknown>,
+  audio: Blob,
+  onDone?: () => void,
+): Promise<QuestionPlayback | null> {
+  const AudioCtor = win.Audio as (new (src: string) => {
+    play: () => Promise<void>; pause: () => void; currentTime: number;
+    onended: (() => void) | null; onerror: (() => void) | null;
+  }) | undefined;
+  const urlApi = win.URL as {
+    createObjectURL: (blob: Blob) => string; revokeObjectURL: (url: string) => void;
+  } | undefined;
+  if (!AudioCtor || !urlApi) return null;
+  const url = urlApi.createObjectURL(audio);
+  const player = new AudioCtor(url);
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    urlApi.revokeObjectURL(url);
+    onDone?.();
+  };
+  player.onended = finish;
+  player.onerror = finish;
+  try {
+    await player.play();
+  } catch {
+    done = true;
+    urlApi.revokeObjectURL(url);
+    return null;
+  }
+  return {
+    stop: () => {
+      try { player.pause(); player.currentTime = 0; } catch { /* already stopped */ }
+      finish();
+    },
+  };
 }
 
 export function stopSpeaking(win: Record<string, unknown>): void {

@@ -248,6 +248,29 @@ class ApiClient {
     }
   }
 
+  /** Authenticated JSON request whose success body is binary (Diana's
+   *  spoken question). Errors keep the normal JSON/code handling. */
+  async postBlob(endpoint: string, body: unknown): Promise<Blob> {
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
+    const response = await fetchOrNetworkError(`${this.baseURL}${endpoint}`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      if (response.status === 401 && this.accessToken) {
+        const refreshed = await this.refreshToken();
+        if (refreshed) return this.postBlob(endpoint, body);
+      }
+      const data = await readJson(response) as ApiResponse<unknown> & { code?: string } | null;
+      redirectToPaymentIfRequired(response.status, data?.code);
+      throw new ApiError(
+        errorMessage(response.status, data, `Request failed (${response.status}).`),
+        data?.code, response.status,
+      );
+    }
+    return response.blob();
+  }
+
   async delete<T>(endpoint: string): Promise<ApiResponse<T>> {
     return this.request<T>(endpoint, { method: 'DELETE' });
   }
