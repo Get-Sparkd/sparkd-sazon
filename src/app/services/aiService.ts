@@ -88,11 +88,12 @@ export const aiService = {
     return apiClient.postBlob('/ai/question-voice', { text });
   },
 
-  /** Voice clip to text, for phones where the browser can't transcribe
-   *  (the iPhone home-screen app). The server keeps nothing. */
-  async transcribe(audio: Blob): Promise<string> {
+  /** Voice clip to text (ElevenLabs Scribe on the backend). The server
+   *  keeps nothing; failure throws so the caller can try browser voice. */
+  async transcribe(audio: Blob, durationMs?: number): Promise<string> {
     const form = new FormData();
     form.append('audio', audio, audioFileName(audio.type));
+    if (durationMs) form.append('durationMs', String(Math.round(durationMs)));
     const response = await apiClient.postForm<{ text: string }>('/ai/transcribe', form);
     return (response.data?.text ?? '').trim();
   },
