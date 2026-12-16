@@ -87,7 +87,7 @@ test('one unlocked player reused; blocked autoplay is reported, not swallowed', 
 test('speed: no review tap, fast text model, no DB round trip, short TTS', () => {
   assert.doesNotMatch(voice(), /Here's what I heard/);
   assert.match(voice(), /if \(text\) onSubmit\(text\)/);
-  assert.match(voice(), /Diana's got it/); // thinking state immediately
+  assert.match(voice(), /Diana is thinking/); // thinking state immediately
   const ai = read('../src/services/aiService.js');
   assert.match(ai, /getModel\(hasImages \? 'default' : 'fast'\)/);
   const controller = read('../src/controllers/aiController.js');

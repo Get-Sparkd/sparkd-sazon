@@ -129,11 +129,11 @@ test('logger wiring: big mic, big question, history kept, stay on Log', () => {
     path.join(__dirname, '../../src/app/screens/LogFood.tsx'), 'utf8');
   const voice = fs.readFileSync(
     path.join(__dirname, '../../src/app/components/log-food/VoiceDescribe.tsx'), 'utf8');
-  assert.match(voice, /Tap and tell me what you ate/);
+  assert.match(voice, /Tap to talk to Diana/);
   assert.match(voice, /min-h-\[84px\]/);
   assert.match(voice, /Diana asks/);
   assert.match(voice, /text-\[24px\]/);
-  assert.match(voice, /Tap and answer/);
+  assert.match(voice, /Tap to answer Diana/);
   assert.match(voice, /scrollIntoView/);
   assert.match(voice, /ElevenLabs to turn into text/);
   assert.match(voice, /do not store the audio/);
