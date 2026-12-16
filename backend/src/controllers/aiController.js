@@ -1,5 +1,6 @@
 const aiService = require('../services/aiService');
 const { transcribeAudio } = require('../services/ai/transcribe');
+const { synthesizeQuestion } = require('../services/ai/dianaVoice');
 const Meal = require('../models/Meal');
 const mixpanel = require('../config/mixpanel');
 
@@ -150,4 +151,26 @@ const transcribe = async (req, res, next) => {
   }
 };
 
-module.exports = { logFromDescription, logChat, logPhoto, transcribe };
+// @desc    Read one short AI follow-up question in Diana's ElevenLabs voice
+// @route   POST /api/v1/ai/question-voice  ({ text })
+// @access  Private (auth + entitlement in aiRoutes; never a public TTS proxy)
+const questionVoice = async (req, res, next) => {
+  try {
+    const result = await synthesizeQuestion(req.body?.text, req.user._id);
+    res.set({
+      'Content-Type': result.contentType,
+      'Content-Length': result.audio.length,
+      'Cache-Control': 'private, no-store',
+    });
+    return res.status(200).send(result.audio);
+  } catch (error) {
+    if (error.statusCode && error.code) {
+      return res.status(error.statusCode).json({
+        success: false, code: error.code, message: error.message,
+      });
+    }
+    return next(error);
+  }
+};
+
+module.exports = { logFromDescription, logChat, logPhoto, transcribe, questionVoice };

@@ -81,6 +81,13 @@ export const aiService = {
     return response.data.items;
   },
 
+  /** One short follow-up in Diana's voice. The ElevenLabs key stays on
+   *  the backend; missing config/failure throws and the caller falls
+   *  back to the best browser voice. */
+  async questionVoice(text: string): Promise<Blob> {
+    return apiClient.postBlob('/ai/question-voice', { text });
+  },
+
   /** Voice clip to text, for phones where the browser can't transcribe
    *  (the iPhone home-screen app). The server keeps nothing. */
   async transcribe(audio: Blob): Promise<string> {

@@ -96,7 +96,10 @@ in the coach panel instead of `STRIPE_PRICE_MONTHLY` / `STRIPE_PRICE_YEARLY`.
 Webhook URL becomes `https://<domain>/api/v1/billing/webhook`.
 
 Optional: `AI_PROVIDER` + one of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` /
-`GOOGLE_GENERATIVE_AI_API_KEY`, `USDA_FDC_API_KEY` (and `FDC_API_KEY` for
+`GOOGLE_GENERATIVE_AI_API_KEY`, Diana's question voice
+`ELEVENLABS_API_KEY` + `ELEVENLABS_DIANA_VOICE_ID` (optional
+`ELEVENLABS_MODEL_ID`, default `eleven_flash_v2_5`; backend only, browser
+voice fallback when unset), `USDA_FDC_API_KEY` (and `FDC_API_KEY` for
 barcode USDA lookups), `RESEND_API_KEY`, `EMAIL_FROM`, `INTERNAL_API_KEY`,
 `SENTRY_DSN`, `MIXPANEL_TOKEN`, `MCP_ALLOWED_HOSTS`,
 `MCP_RATE_LIMIT_PER_MINUTE`, `MCP_EXCLUDED_CLIENT_EMAILS`,

@@ -3,7 +3,8 @@ import { Loader2, Mic, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-rea
 import { Button } from '../ui/button';
 import {
   canRecord, listenGate, listenOnce, primeSpeech, recognitionCtor, recognizerUnavailable,
-  recordOnce, speakText, speechErrorMessage, stopSpeaking, voiceMode,
+  playQuestionAudio, recordOnce, speakText, speechErrorMessage, stopSpeaking,
+  voiceMode, warmBrowserVoices,
 } from '../../lib/speech';
 import { aiService } from '../../services/aiService';
 
@@ -11,7 +12,7 @@ import { aiService } from '../../services/aiService';
  * The obvious microphone (Jake, 2026-12-12): a big leopard button at the
  * top of Describe it — tap, tell the AI what you ate, check the words,
  * send. When the AI has a follow-up question it takes over this spot as a
- * large written card, read aloud in the phone's own voice, with the same
+ * large written card, read aloud in Diana's voice, with the same
  * big microphone to answer. Typing below always works; voice is the fast
  * path, never the only one.
  */
@@ -42,6 +43,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   const speakingRef = useRef(false);
   const speechTokenRef = useRef(0);
   const listeningRef = useRef(false);
+  const playbackRef = useRef<{ stop: () => void } | null>(null);
 
   const win = () => window as unknown as Record<string, unknown>;
   const markSpeaking = (on: boolean) => { speakingRef.current = on; setSpeaking(on); };
@@ -51,22 +53,50 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   // end. A recognizer kept alive across TTS, or started while the voice
   // is still talking, is deaf on iPhone Safari (WebKit bug 321436;
   // Jake's phone, 2026-12-13: the follow-up mic never heard him).
+  const stopQuestionAudio = () => {
+    playbackRef.current?.stop();
+    playbackRef.current = null;
+    stopSpeaking(win());
+  };
+
   const speakQuestion = (text: string) => {
     sessionRef.current?.cancel();
     sessionRef.current = null;
     listeningRef.current = false; setListening(false);
+    stopQuestionAudio();
     const token = speechTokenRef.current + 1;
     speechTokenRef.current = token;
     markSpeaking(true);
-    const started = speakText(win(), text, () => {
-      if (speechTokenRef.current === token) markSpeaking(false);
-    });
-    if (!started) markSpeaking(false);
+    const finish = () => {
+      if (speechTokenRef.current === token) {
+        playbackRef.current = null;
+        markSpeaking(false);
+      }
+    };
+    const fallback = () => {
+      if (speechTokenRef.current !== token) return;
+      if (!speakText(win(), text, finish)) finish();
+    };
+    // Diana first. The token makes a mic tap, mute or newer question win
+    // over audio that arrives late; missing ElevenLabs config, an API
+    // failure or blocked autoplay uses the ranked browser voice.
+    void (async () => {
+      try {
+        const audio = await aiService.questionVoice(text);
+        if (speechTokenRef.current !== token) return;
+        const playback = await playQuestionAudio(win(), audio, finish);
+        if (speechTokenRef.current !== token) { playback?.stop(); return; }
+        if (!playback) { fallback(); return; }
+        playbackRef.current = playback;
+      } catch {
+        fallback();
+      }
+    })();
   };
 
   const silence = () => {
     speechTokenRef.current += 1;
-    stopSpeaking(win());
+    stopQuestionAudio();
     markSpeaking(false);
   };
 
@@ -87,9 +117,15 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [question, soundOn]);
 
+  // Voices load asynchronously; warm the fallback before a question.
+  useEffect(() => {
+    warmBrowserVoices(window as unknown as Record<string, unknown>);
+  }, []);
+
   // Leaving the screen mid-sentence must not leave the mic or voice on.
   useEffect(() => () => {
     sessionRef.current?.cancel();
+    playbackRef.current?.stop();
     stopSpeaking(window as unknown as Record<string, unknown>);
   }, []);
 
@@ -130,6 +166,8 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     // hear; the next tap is a fresh gesture with the voice stopped.
     if (listenGate(win(), speakingRef.current) === 'stopped-question') {
       speechTokenRef.current += 1;
+      playbackRef.current?.stop();
+      playbackRef.current = null;
       markSpeaking(false);
       setVoiceError(null);
       setNotice('Question stopped. Tap the microphone again and answer.');

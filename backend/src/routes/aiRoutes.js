@@ -38,4 +38,7 @@ router.post('/log-photo', photoUpload, aiController.logPhoto);
 // POST /api/v1/ai/transcribe - Voice clip to text when the browser can't transcribe
 router.post('/transcribe', audioUpload, aiController.transcribe);
 
+// POST /api/v1/ai/question-voice - One short follow-up in Diana's voice
+router.post('/question-voice', aiController.questionVoice);
+
 module.exports = router;
