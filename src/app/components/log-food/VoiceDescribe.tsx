@@ -301,7 +301,7 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--sazon-burgundy)] opacity-60" />
           <span className="relative inline-flex rounded-full w-3.5 h-3.5 bg-[var(--sazon-burgundy)]" />
         </span>
-        {mode === 'recorder' ? `Recording ${recordSeconds}s… say it, then tap Done` : 'Listening… just say what you ate'}
+        {mode === 'recorder' ? `Listening ${recordSeconds}s… tap Done when you're finished` : 'Listening… just talk to Diana'}
       </p>
       <p className="text-[17px] leading-relaxed text-[var(--sazon-espresso)] mt-2.5 min-h-[52px]" aria-live="polite">
         {heard || <span className="text-[var(--sazon-muted)]">“Two eggs, sourdough toast with butter, and a latte…”</span>}
@@ -327,7 +327,7 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
   const thinkingCard = (
     <div className="rounded-[22px] border border-[var(--sazon-border)] bg-[var(--sazon-surface)] p-4 flex items-center gap-3" role="status">
       <Loader2 className="w-5 h-5 animate-spin text-[var(--sazon-burgundy)]" aria-hidden />
-      <p className="text-[16px] font-bold text-[var(--sazon-espresso)]">Diana's got it — one sec…</p>
+      <p className="text-[16px] font-bold text-[var(--sazon-espresso)]">Diana is thinking…</p>
     </div>
   );
 
@@ -408,21 +408,21 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
               : busy ? thinkingCard
               : (
                 <>
+                  {supported
+                    ? micButton(
+                      speaking ? 'Diana is speaking…'
+                        : turn.kind === 'logged' ? 'Tap to talk to Diana'
+                        : 'Tap to answer Diana',
+                      speaking ? 'Tap to interrupt her, then tap again to talk'
+                        : turn.kind === 'confirm' ? 'Say “yes” to log it, or tell her what to change'
+                        : 'Same button, whole conversation — or type below')
+                    : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type below.</p>}
                   {turn.kind === 'confirm' && (
-                    <Button variant="exotic" size="lg" className="w-full"
+                    <Button variant="outline" size="lg" className="w-full"
                       onClick={() => { unlockDianaAudio(win()); silence(); onLogIt(); }}>
                       <Check className="w-4 h-4" /> Sounds right — log it
                     </Button>
                   )}
-                  {supported
-                    ? micButton(
-                      turn.kind === 'question' ? 'Tap and answer'
-                        : turn.kind === 'confirm' ? 'Tap to change something'
-                        : 'Tap and tell me what you ate',
-                      speaking ? 'Tap to stop Diana, then tap again'
-                        : turn.kind === 'confirm' ? 'Or say “yes” — or type below'
-                        : 'Or type below')
-                    : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type below.</p>}
                   {turn.kind !== 'logged' && (
                     <button type="button" onClick={() => { silence(); onRestart(); }}
                       className="text-[13px] font-bold text-[var(--sazon-muted)] px-1 py-1">
@@ -445,7 +445,7 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
         : transcribing ? transcribingCard
         : busy ? thinkingCard
         : supported
-          ? micButton('Tap and tell me what you ate', `Diana takes your ${slotLabel.toLowerCase()} order — no typing`)
+          ? micButton('Tap to talk to Diana', `Two-way: she takes your ${slotLabel.toLowerCase()} order and talks back`)
           : (
             <p className="rounded-[18px] bg-[var(--sazon-taupe-soft)] px-4 py-3 text-sm font-semibold text-[var(--sazon-espresso)] flex items-center gap-2.5">
               <Mic className="w-5 h-5 text-[var(--sazon-muted)] flex-shrink-0" aria-hidden />
