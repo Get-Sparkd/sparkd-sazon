@@ -66,9 +66,9 @@ const logChat = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Invalid meal type' });
     }
 
-    const todayConsumed = await getTodayConsumed(req.user._id, req.tenantId);
-
-    const result = await aiService.chatAndParseLog(message, history, mealType, todayConsumed, images);
+    // No database round trip before Diana answers: what was eaten
+    // earlier does not change this order, and speed is the product.
+    const result = await aiService.chatAndParseLog(message, history, mealType, undefined, images);
 
     res.status(200).json({ success: true, data: result });
   } catch (error) {

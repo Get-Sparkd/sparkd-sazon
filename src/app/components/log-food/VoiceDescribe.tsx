@@ -1,30 +1,37 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-react';
+import { Check, Loader2, Mic, Play, RotateCcw, Square, Volume2, VolumeX, X } from 'lucide-react';
 import { Button } from '../ui/button';
 import {
-  canRecord, listenGate, listenOnce, primeSpeech, recognitionCtor, recognizerUnavailable,
-  playQuestionAudio, recordOnce, speakText, speechErrorMessage, stopSpeaking,
-  voiceMode, warmBrowserVoices,
+  canRecord, listenGate, listenOnce, playDianaAudio, prepareDianaAudio,
+  primeSpeech, recognitionCtor, recognizerUnavailable, recordOnce, speakText,
+  speechErrorMessage, stopSpeaking, unlockDianaAudio, voiceMode, warmBrowserVoices,
 } from '../../lib/speech';
-import { aiService } from '../../services/aiService';
+import { aiService, type ChatMessage } from '../../services/aiService';
+import type { DianaTurn } from '../../lib/conversation';
 
 /**
- * The obvious microphone (Jake, 2026-12-12): a big leopard button at the
- * top of Describe it — tap, tell the AI what you ate, check the words,
- * send. When the AI has a follow-up question it takes over this spot as a
- * large written card, read aloud in Diana's voice, with the same
- * big microphone to answer. Typing below always works; voice is the fast
- * path, never the only one.
+ * Talking to Diana (Jake, 2026-12-16: "more conversational until it
+ * gets the information it needs... smart too and quick like a waitress
+ * taking an order"). One big mic: speak, tap Done, and she ALWAYS talks
+ * back — a short question when something material is missing, the
+ * read-back with macros when the order is complete, a quick "logged"
+ * after. No review tap in between; the conversation stays written on
+ * screen, corrections are just the next thing you say, and typing below
+ * always works.
  */
 
 const SOUND_KEY = 'sazon-voice-questions';
 
-export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
+export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt, onRestart }: {
   slotLabel: string;
-  question: string | null;
+  turn: DianaTurn | null;
+  turns: ChatMessage[];
   busy: boolean;
   onSubmit: (text: string) => void;
+  onLogIt: () => void;
+  onRestart: () => void;
 }) {
+  const question = turn?.kind === 'question' ? turn.text : null;
   // Recorder first (clip -> our server -> ElevenLabs Scribe -> text);
   // browser speech only if recording/transcription is unavailable.
   const [mode, setMode] = useState(() => voiceMode(window as unknown as Record<string, unknown>));
@@ -33,14 +40,18 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [listening, setListening] = useState(false);
   const [heard, setHeard] = useState('');
-  const [review, setReview] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<{ message: string; code: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [soundOn, setSoundOn] = useState(() => localStorage.getItem(SOUND_KEY) !== 'off');
   const sessionRef = useRef<{ stop: () => void; cancel: () => void } | null>(null);
   const questionRef = useRef<HTMLElement>(null);
-  const spokenRef = useRef<string | null>(null);
+  const spokenRef = useRef<number | null>(null);
+  const [audioNote, setAudioNote] = useState<string | null>(null);
+  const [needsPlayTap, setNeedsPlayTap] = useState(false);
+  // The turn's generated audio, kept so replay / a blocked-autoplay Play
+  // tap is instant and never pays for the same sentence twice.
+  const clipRef = useRef<{ id: number; audio: Blob } | null>(null);
   const speakingRef = useRef(false);
   const speechTokenRef = useRef(0);
   const listeningRef = useRef(false);
@@ -60,11 +71,12 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     stopSpeaking(win());
   };
 
-  const speakQuestion = (text: string) => {
+  const speakTurn = (next: DianaTurn) => {
     sessionRef.current?.cancel();
     sessionRef.current = null;
     listeningRef.current = false; setListening(false);
     stopQuestionAudio();
+    setNeedsPlayTap(false);
     const token = speechTokenRef.current + 1;
     speechTokenRef.current = token;
     markSpeaking(true);
@@ -74,23 +86,35 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
         markSpeaking(false);
       }
     };
-    const fallback = () => {
+    const fallback = (code: string) => {
       if (speechTokenRef.current !== token) return;
-      if (!speakText(win(), text, finish)) finish();
+      // Never silent about silence: say whose voice this is and why.
+      setAudioNote(`Diana's voice was unavailable (${code}) — using your phone's voice.`);
+      if (!speakText(win(), next.text, finish)) finish();
     };
-    // Diana first. The token makes a mic tap, mute or newer question win
-    // over audio that arrives late; missing ElevenLabs config, an API
-    // failure or blocked autoplay uses the ranked browser voice.
     void (async () => {
       try {
-        const audio = await aiService.questionVoice(text);
+        const audio = clipRef.current?.id === next.id
+          ? clipRef.current.audio
+          : await aiService.questionVoice(next.text);
         if (speechTokenRef.current !== token) return;
-        const playback = await playQuestionAudio(win(), audio, finish);
+        clipRef.current = { id: next.id, audio };
+        const { playback, error } = await playDianaAudio(win(), audio, finish);
         if (speechTokenRef.current !== token) { playback?.stop(); return; }
-        if (!playback) { fallback(); return; }
+        if (!playback) {
+          // iOS refused playback outside the tap. The clip is already
+          // here, so one Play tap plays Diana instantly.
+          finish();
+          setNeedsPlayTap(true);
+          setAudioNote(`Your phone blocked automatic audio (${error || 'autoplay-blocked'}).`);
+          return;
+        }
+        setAudioNote(null);
         playbackRef.current = playback;
-      } catch {
-        fallback();
+      } catch (err) {
+        const code = (err as { code?: string; status?: number })?.code
+          || String((err as { status?: number })?.status || 'voice-failed');
+        fallback(code);
       }
     })();
   };
@@ -101,22 +125,20 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     markSpeaking(false);
   };
 
-  // A new question: bring it into view (no scroll hunting) and read it
-  // aloud once. The written card is the truth either way.
+  // Every Diana turn talks: question, read-back, or logged. Bring it
+  // into view and speak it once; the written card is the truth either way.
   useEffect(() => {
-    if (!question) { spokenRef.current = null; return; }
+    if (!turn) { spokenRef.current = null; return; }
     questionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    if (spokenRef.current !== question) {
-      spokenRef.current = question;
-      // Release the meal recognizer either way; speak only after it.
-      // Only on a new question, so muting mid-answer cannot kill the mic.
+    if (spokenRef.current !== turn.id) {
+      spokenRef.current = turn.id;
       sessionRef.current?.cancel();
       sessionRef.current = null;
-      if (soundOn) speakQuestion(question);
+      if (soundOn) speakTurn(turn);
     }
-    // speakQuestion is stable enough for this effect; question drives it.
+    // speakTurn is stable enough for this effect; the turn drives it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [question, soundOn]);
+  }, [turn, soundOn]);
 
   // Voices load asynchronously; warm the fallback before a question.
   useEffect(() => {
@@ -139,7 +161,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   }, [listening, mode]);
 
   const startRecorder = () => {
-    setVoiceError(null); setNotice(null); setReview(null); setHeard('');
+    setVoiceError(null); setNotice(null); setHeard('');
     listeningRef.current = true; setListening(true);
     const finishListening = () => { listeningRef.current = false; setListening(false); };
     sessionRef.current = recordOnce(win(), {
@@ -155,7 +177,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
         setTranscribing(true);
         try {
           const text = await aiService.transcribe(audio, durationMs);
-          if (text) setReview(text);
+          if (text) onSubmit(text); // straight to Diana, no review tap
           else setVoiceError({ message: speechErrorMessage('no-speech'), code: 'no-speech' });
         } catch (err) {
           // Scribe/config/network failure: browser speech is the next tap,
@@ -190,6 +212,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   const start = () => {
     if (listeningRef.current || busy || transcribing) return;
     if (mode === 'none') return;
+    prepareDianaAudio(win()); // shared player exists before any turn
     // If the question is still being read aloud, this tap only stops it.
     // Starting the mic in the same tap is exactly what iOS would not
     // hear; the next tap is a fresh gesture with the voice stopped.
@@ -199,7 +222,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
       playbackRef.current = null;
       markSpeaking(false);
       setVoiceError(null);
-      setNotice('Question stopped. Tap the microphone again and answer.');
+      setNotice('Diana stopped. Tap the microphone again and answer.');
       return;
     }
     // Silent TTS unlock only on the first, meal tap — never on an answer
@@ -211,13 +234,13 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     if (!question) primeSpeech(win());
     const Ctor = recognitionCtor(win());
     if (!Ctor) return;
-    setVoiceError(null); setNotice(null); setReview(null); setHeard('');
+    setVoiceError(null); setNotice(null); setHeard('');
     listeningRef.current = true; setListening(true);
     const finishListening = () => { listeningRef.current = false; setListening(false); };
     try {
       sessionRef.current = listenOnce(Ctor, {
         onTranscript: setHeard,
-        onDone: (text) => { finishListening(); setHeard(''); setReview(text); },
+        onDone: (text) => { finishListening(); setHeard(''); onSubmit(text); },
         onError: (message, code) => {
           finishListening();
           // The browser's recognizer can't work here: switch this phone to
@@ -247,7 +270,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
     sessionRef.current?.cancel();
     sessionRef.current = null;
     listeningRef.current = false;
-    setListening(false); setHeard(''); setReview(null);
+    setListening(false); setHeard('');
   };
 
   const toggleSound = () => {
@@ -284,7 +307,7 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
         {heard || <span className="text-[var(--sazon-muted)]">“Two eggs, sourdough toast with butter, and a latte…”</span>}
       </p>
       <div className="flex gap-2 mt-3">
-        <Button variant="exotic" size="lg" className="flex-1" onClick={() => sessionRef.current?.stop()}>
+        <Button variant="exotic" size="lg" className="flex-1" onClick={() => { sessionRef.current?.stop(); unlockDianaAudio(win()); }}>
           <Square className="w-4 h-4" /> Done talking
         </Button>
         <Button size="lg" variant="outline" onClick={cancel} aria-label="Cancel voice">
@@ -297,103 +320,140 @@ export function VoiceDescribe({ slotLabel, question, busy, onSubmit }: {
   const transcribingCard = (
     <div className="rounded-[22px] border border-[var(--sazon-border)] bg-[var(--sazon-surface)] p-4 flex items-center gap-3" role="status">
       <Loader2 className="w-5 h-5 animate-spin text-[var(--sazon-burgundy)]" aria-hidden />
-      <p className="text-[16px] font-bold text-[var(--sazon-espresso)]">Turning your words into text…</p>
+      <p className="text-[16px] font-bold text-[var(--sazon-espresso)]">Got it — one sec…</p>
     </div>
   );
 
-  const reviewCard = review !== null && (
-    <div className="rounded-[22px] border border-[var(--sazon-border)] bg-[var(--sazon-surface)] p-4">
-      <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-burgundy)]">
-        Here's what I heard — fix anything
-      </p>
-      <textarea value={review} onChange={(e) => setReview(e.target.value)} rows={3}
-        aria-label="What you said, editable"
-        className="w-full mt-2 rounded-[16px] border border-[var(--sazon-border-soft)] bg-white px-3.5 py-3 text-[16px] leading-relaxed text-[var(--sazon-espresso)]" />
-      <div className="flex gap-2 mt-3">
-        <Button variant="exotic" size="lg" className="flex-1"
-          disabled={!review.trim() || busy}
-          onClick={() => { const text = review.trim(); setReview(null); onSubmit(text); }}>
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-          {question ? 'Send answer' : "That's right — add it"}
-        </Button>
-        <Button size="lg" variant="outline" onClick={start} aria-label="Say it again">
-          <RotateCcw className="w-5 h-5" />
-        </Button>
-        <Button size="lg" variant="outline" onClick={cancel} aria-label="Throw that away">
-          <X className="w-5 h-5" />
-        </Button>
-      </div>
+  const thinkingCard = (
+    <div className="rounded-[22px] border border-[var(--sazon-border)] bg-[var(--sazon-surface)] p-4 flex items-center gap-3" role="status">
+      <Loader2 className="w-5 h-5 animate-spin text-[var(--sazon-burgundy)]" aria-hidden />
+      <p className="text-[16px] font-bold text-[var(--sazon-espresso)]">Diana's got it — one sec…</p>
     </div>
   );
 
-  if (question) {
-    return (
-      <section ref={questionRef} aria-label="One quick question"
-        className="rounded-[24px] border-2 border-[var(--sazon-burgundy)] bg-[#F7ECEF] p-5 shadow-[0_14px_30px_rgba(92,17,32,0.14)]">
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--sazon-burgundy)]">
-            One quick question
-          </p>
-          <div className="flex gap-1.5">
-            {soundOn && (
-              <button type="button" aria-label="Hear the question again"
-                onClick={() => speakQuestion(question)}
-                className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
-                <RotateCcw className="w-4.5 h-4.5 text-[var(--sazon-burgundy)]" />
-              </button>
-            )}
-            <button type="button" onClick={toggleSound}
-              aria-label={soundOn ? 'Mute spoken questions' : 'Read questions aloud'}
-              aria-pressed={soundOn}
-              className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
-              {soundOn
-                ? <Volume2 className="w-5 h-5 text-[var(--sazon-burgundy)]" />
-                : <VolumeX className="w-5 h-5 text-[var(--sazon-muted)]" />}
-            </button>
-          </div>
-        </div>
-        <p className="sazon-display text-[24px] leading-[1.25] text-[var(--sazon-espresso)] mt-2" aria-live="polite">
-          {question}
+  // The conversation so far, written. The current Diana turn is the big
+  // card below, so it is not repeated here.
+  const prior = turn && turn.kind !== 'logged' && turns.at(-1)?.role === 'assistant'
+    ? turns.slice(0, -1) : turns;
+  const transcript = prior.length > 0 && (
+    <ol className="space-y-1.5 mb-3" aria-label="Your conversation with Diana">
+      {prior.map((m, i) => (
+        <li key={i} className={`text-[13.5px] leading-relaxed ${m.role === 'user'
+          ? 'text-[var(--sazon-espresso)] font-semibold'
+          : 'text-[var(--sazon-muted)]'}`}>
+          <span className="font-black uppercase tracking-wider text-[10px] text-[var(--sazon-burgundy)]">
+            {m.role === 'user' ? 'You ' : 'Diana '}
+          </span>
+          {m.content}
+        </li>
+      ))}
+    </ol>
+  );
+
+  const notes = (
+    <>
+      {audioNote && <p className="text-[12px] font-semibold text-[var(--sazon-muted)] leading-relaxed mt-2" role="status">{audioNote}</p>}
+      {notice && <p className="text-sm font-semibold text-[var(--sazon-espresso)] leading-relaxed mt-3" role="status">{notice}</p>}
+      {voiceError && (
+        <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">
+          {voiceError.message}{' '}
+          <span className="text-[11px] font-medium text-[var(--sazon-faint)]">(voice: {voiceError.code})</span>
         </p>
-        <div className="mt-4">
-          {listening ? listeningCard
-            : transcribing ? transcribingCard
-            : review !== null ? reviewCard
-            : supported ? micButton('Tap and answer', speaking ? 'Tap to stop the question, then tap again' : 'Or type your answer below')
-            : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type your answer below.</p>}
-        </div>
-        {notice && <p className="text-sm font-semibold text-[var(--sazon-espresso)] leading-relaxed mt-3" role="status">{notice}</p>}
-        {voiceError && (
-          <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">
-            {voiceError.message}{' '}
-            <span className="text-[11px] font-medium text-[var(--sazon-faint)]">(voice: {voiceError.code})</span>
+      )}
+    </>
+  );
+
+  if (turn) {
+    const heading = turn.kind === 'question' ? 'Diana asks'
+      : turn.kind === 'confirm' ? 'Diana reads it back' : 'Done';
+    return (
+      <div>
+        {transcript}
+        <section ref={questionRef} aria-label={heading}
+          className="rounded-[24px] border-2 border-[var(--sazon-burgundy)] bg-[#F7ECEF] p-5 shadow-[0_14px_30px_rgba(92,17,32,0.14)]">
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--sazon-burgundy)]">
+              {heading}{speaking ? ' · talking…' : ''}
+            </p>
+            <div className="flex gap-1.5">
+              {soundOn && (
+                <button type="button" aria-label="Hear Diana again"
+                  onClick={() => { unlockDianaAudio(win()); speakTurn(turn); }}
+                  className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
+                  <RotateCcw className="w-4.5 h-4.5 text-[var(--sazon-burgundy)]" />
+                </button>
+              )}
+              <button type="button" onClick={toggleSound}
+                aria-label={soundOn ? 'Mute Diana' : 'Hear Diana aloud'}
+                aria-pressed={soundOn}
+                className="w-10 h-10 rounded-full bg-white border border-[var(--sazon-border)] grid place-items-center">
+                {soundOn
+                  ? <Volume2 className="w-5 h-5 text-[var(--sazon-burgundy)]" />
+                  : <VolumeX className="w-5 h-5 text-[var(--sazon-muted)]" />}
+              </button>
+            </div>
+          </div>
+          <p className="sazon-display text-[24px] leading-[1.25] text-[var(--sazon-espresso)] mt-2" aria-live="polite">
+            {turn.text}
           </p>
-        )}
-      </section>
+          {needsPlayTap && soundOn && (
+            <Button variant="exotic" size="lg" className="w-full mt-3"
+              onClick={() => { unlockDianaAudio(win()); speakTurn(turn); }}>
+              <Play className="w-4 h-4" /> Hear Diana
+            </Button>
+          )}
+          <div className="mt-4 space-y-2">
+            {listening ? listeningCard
+              : transcribing ? transcribingCard
+              : busy ? thinkingCard
+              : (
+                <>
+                  {turn.kind === 'confirm' && (
+                    <Button variant="exotic" size="lg" className="w-full"
+                      onClick={() => { unlockDianaAudio(win()); silence(); onLogIt(); }}>
+                      <Check className="w-4 h-4" /> Sounds right — log it
+                    </Button>
+                  )}
+                  {supported
+                    ? micButton(
+                      turn.kind === 'question' ? 'Tap and answer'
+                        : turn.kind === 'confirm' ? 'Tap to change something'
+                        : 'Tap and tell me what you ate',
+                      speaking ? 'Tap to stop Diana, then tap again'
+                        : turn.kind === 'confirm' ? 'Or say “yes” — or type below'
+                        : 'Or type below')
+                    : <p className="text-[15px] font-semibold text-[var(--sazon-espresso)]">Type below.</p>}
+                  {turn.kind !== 'logged' && (
+                    <button type="button" onClick={() => { silence(); onRestart(); }}
+                      className="text-[13px] font-bold text-[var(--sazon-muted)] px-1 py-1">
+                      Start over
+                    </button>
+                  )}
+                </>
+              )}
+          </div>
+          {notes}
+        </section>
+      </div>
     );
   }
 
   return (
     <div>
+      {transcript}
       {listening ? listeningCard
         : transcribing ? transcribingCard
-        : review !== null ? reviewCard
+        : busy ? thinkingCard
         : supported
-          ? micButton('Tap and tell me what you ate', `Say your ${slotLabel.toLowerCase()} out loud — no typing`)
+          ? micButton('Tap and tell me what you ate', `Diana takes your ${slotLabel.toLowerCase()} order — no typing`)
           : (
             <p className="rounded-[18px] bg-[var(--sazon-taupe-soft)] px-4 py-3 text-sm font-semibold text-[var(--sazon-espresso)] flex items-center gap-2.5">
               <Mic className="w-5 h-5 text-[var(--sazon-muted)] flex-shrink-0" aria-hidden />
               Voice isn't available in this browser — type what you ate below.
             </p>
           )}
-      {notice && <p className="text-sm font-semibold text-[var(--sazon-espresso)] leading-relaxed mt-3" role="status">{notice}</p>}
-        {voiceError && (
-          <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">
-            {voiceError.message}{' '}
-            <span className="text-[11px] font-medium text-[var(--sazon-faint)]">(voice: {voiceError.code})</span>
-          </p>
-        )}
-      {supported && !listening && !transcribing && review === null && (
+      {notes}
+      {supported && !listening && !transcribing && !busy && (
         <p className="text-[11.5px] text-[var(--sazon-faint)] mt-2 px-1">
           {mode === 'recorder'
             ? 'Your short clip goes to our server and ElevenLabs to turn into text. We do not store the audio.'

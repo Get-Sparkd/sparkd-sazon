@@ -242,24 +242,79 @@ export function speakText(
 
 export interface QuestionPlayback { stop: () => void }
 
-/** Play Diana's generated question. Null means playback never started
- *  (autoplay blocked or no Audio), so the caller can use the browser
- *  voice. Once started, onDone fires exactly once on end or error. */
-export async function playQuestionAudio(
+interface PlayerLike {
+  src: string;
+  play: () => Promise<void>; pause: () => void; currentTime: number;
+  preload?: string;
+  onended: (() => void) | null; onerror: (() => void) | null;
+}
+
+// ONE audio element per page, unlocked inside a tap and reused for every
+// Diana turn. PR #29 created a brand-new Audio() after transcription +
+// AI + TTS had all finished — far outside any user gesture — so iOS
+// could simply refuse it, and the failure was swallowed (Jake,
+// 2026-12-16: "i don't hear diana's voice talk back"). An element that
+// has played inside a gesture stays allowed to play new sources.
+const players = new WeakMap<object, PlayerLike>();
+// A few milliseconds of silence, for the unlock play inside the tap.
+const SILENT_WAV = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+
+function dianaPlayer(win: Record<string, unknown>): PlayerLike | null {
+  const existing = players.get(win);
+  if (existing) return existing;
+  const AudioCtor = win.Audio as (new () => PlayerLike) | undefined;
+  if (!AudioCtor) return null;
+  const player = new AudioCtor();
+  player.preload = 'auto';
+  players.set(win, player);
+  return player;
+}
+
+/** Create the shared player (mic tap; no playback, so no audio-session
+ *  fight with the microphone that is about to open). */
+export function prepareDianaAudio(win: Record<string, unknown>): void {
+  dianaPlayer(win);
+}
+
+/**
+ * Unlock playback inside a user gesture — the Done-talking tap, a typed
+ * send, Log it, or replay. The mic has just been released, so a silent
+ * beat here costs nothing and Diana can talk when the network answers.
+ */
+export function unlockDianaAudio(win: Record<string, unknown>): void {
+  const player = dianaPlayer(win);
+  if (!player) return;
+  try {
+    player.src = SILENT_WAV;
+    const played = player.play();
+    if (played && typeof played.then === 'function') {
+      played.then(() => {
+        // Only pause the silence, never a real turn that replaced it.
+        if (player.src === SILENT_WAV) player.pause();
+      }).catch(() => { /* still locked; replay tap will say so */ });
+    }
+  } catch { /* no playback here; written turn still shows */ }
+}
+
+export interface DianaPlaybackResult {
+  playback: QuestionPlayback | null;
+  /** Why nothing played: 'autoplay-blocked' | 'no-audio' | null. */
+  error: string | null;
+}
+
+/** Play one Diana turn on the shared unlocked element. Blocked playback
+ *  is reported, never swallowed, so the app can show a Play tap. */
+export async function playDianaAudio(
   win: Record<string, unknown>,
   audio: Blob,
   onDone?: () => void,
-): Promise<QuestionPlayback | null> {
-  const AudioCtor = win.Audio as (new (src: string) => {
-    play: () => Promise<void>; pause: () => void; currentTime: number;
-    onended: (() => void) | null; onerror: (() => void) | null;
-  }) | undefined;
+): Promise<DianaPlaybackResult> {
+  const player = dianaPlayer(win);
   const urlApi = win.URL as {
     createObjectURL: (blob: Blob) => string; revokeObjectURL: (url: string) => void;
   } | undefined;
-  if (!AudioCtor || !urlApi) return null;
+  if (!player || !urlApi) return { playback: null, error: 'no-audio' };
   const url = urlApi.createObjectURL(audio);
-  const player = new AudioCtor(url);
   let done = false;
   const finish = () => {
     if (done) return;
@@ -269,19 +324,31 @@ export async function playQuestionAudio(
   };
   player.onended = finish;
   player.onerror = finish;
+  player.src = url;
   try {
     await player.play();
   } catch {
     done = true;
     urlApi.revokeObjectURL(url);
-    return null;
+    return { playback: null, error: 'autoplay-blocked' };
   }
   return {
-    stop: () => {
-      try { player.pause(); player.currentTime = 0; } catch { /* already stopped */ }
-      finish();
+    error: null,
+    playback: {
+      stop: () => {
+        try { player.pause(); player.currentTime = 0; } catch { /* already stopped */ }
+        finish();
+      },
     },
   };
+}
+
+export async function playQuestionAudio(
+  win: Record<string, unknown>,
+  audio: Blob,
+  onDone?: () => void,
+): Promise<QuestionPlayback | null> {
+  return (await playDianaAudio(win, audio, onDone)).playback;
 }
 
 export function stopSpeaking(win: Record<string, unknown>): void {

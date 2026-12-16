@@ -37,7 +37,7 @@ test('missing config is a clean 503 and never calls ElevenLabs', async () => {
 
 test('short questions only: length, links, spoken units', async () => {
   configure();
-  await assert.rejects(voice.synthesizeQuestion('x'.repeat(281), 'u1'),
+  await assert.rejects(voice.synthesizeQuestion('x'.repeat(641), 'u1'),
     (err) => err.statusCode === 422);
   await assert.rejects(voice.synthesizeQuestion('See https://example.com?', 'u1'),
     (err) => err.statusCode === 422);
@@ -86,7 +86,7 @@ test('route is behind auth and entitlement, key never in frontend', () => {
     .map((file) => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');
   assert.doesNotMatch(front, /ELEVENLABS_API_KEY|xi-api-key/);
   assert.match(front, /aiService\.questionVoice/);
-  assert.match(front, /fallback\(\)/);
+  assert.match(front, /fallback\(code\)/);
 });
 
 test('browser fallback ranks natural voices over robotic defaults', () => {
@@ -138,6 +138,6 @@ test('Diana playback: end once, stop, blocked autoplay returns null', async () =
   assert.equal(ends, 1);
   assert.deepEqual(revoked, ['blob:test']);
 
-  win.Audio = class { async play() { throw new Error('blocked'); } };
-  assert.equal(await speech.playQuestionAudio(win, new Blob(['x'])), null);
+  const blocked = { ...win, Audio: class { async play() { throw new Error('blocked'); } } };
+  assert.equal(await speech.playQuestionAudio(blocked, new Blob(['x'])), null);
 });

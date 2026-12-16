@@ -31,6 +31,8 @@ import { mealService } from '../services/mealService';
 import { searchFoods } from '../services/foodService';
 import { aiService, type ChatMessage, type ParsedMealItem } from '../services/aiService';
 import { captureAnchor, keepInPlace, restoreAnchor } from '../lib/keepInPlace';
+import { confirmationText, isLogConfirmation, loggedText, type DianaTurn } from '../lib/conversation';
+import { unlockDianaAudio } from '../lib/speech';
 
 /**
  * The Log — she went off menu, she is on her phone, and she wants it in
@@ -105,6 +107,8 @@ function choicesFor(day: SazonToday): Choice[] {
 const leftText = (remaining: Macros) => (['protein', 'carbs', 'fat'] as const)
   .map((k) => `${Math.abs(r0(remaining[k]))}g ${k}${r0(remaining[k]) < 0 ? ' over' : ''}`).join(' · ');
 
+const slotLabelFor = (c: Choice) => c.label.replace(' · extra', '');
+
 const foodKey = (f: FoodItem) => f.foodId || f.gsId || f.id || f.name.toLowerCase();
 
 export function LogFood() {
@@ -157,7 +161,7 @@ export function LogFood() {
 
   const pick = (next: Choice) => {
     // A half-finished AI conversation belongs to the old meal, not this one.
-    if (next.key !== choiceKey) { historyRef.current = []; setQuestion(null); }
+    if (next.key !== choiceKey) { historyRef.current = []; setTurns([]); setTurn(null); }
     setChoiceKey(next.key);
     const p = new URLSearchParams(params);
     p.set('date', date); p.set('mealType', next.type);
@@ -220,7 +224,7 @@ export function LogFood() {
     else void sazonService.getToday(date).then(setDay).catch(() => {});
     setStaged([]);
     setQuery(''); setFoods([]); setSearched(''); setSearchError(null);
-    setDescribeText(''); setDescribeNote(null); setDescribeError(null); setQuestion(null);
+    setDescribeText(''); setDescribeNote(null); setDescribeError(null); setTurn(null); setTurns([]);
     historyRef.current = [];
     void mealService.getMealsForDate(date).then(setMeals).catch(() => {});
     void loadFastPaths();
@@ -244,7 +248,15 @@ export function LogFood() {
       const result = await myRecipeService.logItems({
         date, slotId: choice.slot?.id ?? null, mealType: choice.type, items,
       });
+      const wasConversation = turn !== null || turns.length > 0;
       finish(result, items);
+      if (wasConversation) {
+        turnIdRef.current += 1;
+        setTurn({
+          id: turnIdRef.current, kind: 'logged',
+          text: loggedText(slotLabelFor(choice), sumMacros(items).calories),
+        });
+      }
     } catch (e) {
       setLogError(e instanceof Error ? e.message : 'Could not log that meal. Nothing was saved — try again.');
     } finally { setLogging(false); }
@@ -256,9 +268,12 @@ export function LogFood() {
   const [describeBusy, setDescribeBusy] = useState(false);
   const [describeNote, setDescribeNote] = useState<string | null>(null);
   const [describeError, setDescribeError] = useState<string | null>(null);
-  // The AI's follow-up, shown big and read aloud (VoiceDescribe) — never
-  // a small note under the box. History carries the meal across answers.
-  const [question, setQuestion] = useState<string | null>(null);
+  // The conversation with Diana: every turn written, her current turn
+  // big and spoken (VoiceDescribe). History carries the whole order,
+  // corrections included, until it is logged or restarted.
+  const [turn, setTurn] = useState<DianaTurn | null>(null);
+  const [turns, setTurns] = useState<ChatMessage[]>([]);
+  const turnIdRef = useRef(0);
   const historyRef = useRef<ChatMessage[]>([]);
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
@@ -277,20 +292,71 @@ export function LogFood() {
     setTimeout(() => document.getElementById('staged-meal')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
 
+  /** The order Diana is taking replaces itself on every revision, so a
+   *  correction ("no cheese") never duplicates the meal. Foods staged
+   *  by search/photo/quick-add are untouched. */
+  const stageConversationItems = (items: ParsedMealItem[]) => {
+    setStaged((prev) => [
+      ...prev.filter((x) => !x.foodItem.id?.startsWith('ai-conversation-')),
+      ...items.filter((i) => i.quantity > 0).map((item, i) => ({
+        quantity: item.quantity,
+        foodItem: {
+          id: `ai-conversation-${i}`,
+          name: item.name, calories: item.calories, protein: item.protein,
+          carbs: item.carbs, fat: item.fat, fiber: item.fiber ?? 0,
+          servingSize: item.quantity, servingUnit: item.unit || 'serving',
+        },
+      })),
+    ]);
+    setLogError(null);
+  };
+
+  const restartConversation = () => {
+    historyRef.current = [];
+    setTurns([]); setTurn(null); setDescribeError(null); setDescribeNote(null);
+    setStaged((prev) => prev.filter((x) => !x.foodItem.id?.startsWith('ai-conversation-')));
+  };
+
   const describe = async (spoken?: string) => {
     const message = (spoken ?? describeText).trim();
     if (!message || describeBusy || !choice) return;
+    // Typed sends unlock Diana's audio inside this tap; voice already
+    // unlocked it on Done talking.
+    unlockDianaAudio(window as unknown as Record<string, unknown>);
+    // A clean yes to the read-back logs — no extra AI round trip. Any
+    // other words ("yes, but no cheese") are a correction for Diana.
+    if (turn?.kind === 'confirm' && isLogConfirmation(message)) {
+      setDescribeText('');
+      await logStaged();
+      return;
+    }
+    const previous = historyRef.current;
+    setTurns([...previous, { role: 'user', content: message }]); // on screen instantly
+    setTurn(null);
     setDescribeBusy(true); setDescribeError(null); setDescribeNote(null);
     try {
-      const result = await aiService.logChat(message, historyRef.current, choice.type);
-      historyRef.current = [...historyRef.current,
-        { role: 'user', content: message }, { role: 'assistant', content: result.reply }];
+      const result = await aiService.logChat(message, previous, choice.type);
       setDescribeText('');
-      if (result.done && result.items?.length) { setQuestion(null); stageAiItems(result.items); }
-      else setQuestion(result.reply || 'Tell me a little more about what you ate.');
+      turnIdRef.current += 1;
+      if (result.done && result.items?.length) {
+        stageConversationItems(result.items);
+        const text = confirmationText(result.reply, result.items);
+        historyRef.current = [...previous,
+          { role: 'user', content: message }, { role: 'assistant', content: text }];
+        setTurns(historyRef.current);
+        setDescribeNote('AI estimate, not a label — the amounts above stay editable before you log.');
+        setTurn({ id: turnIdRef.current, kind: 'confirm', text });
+      } else {
+        const text = result.reply || 'Tell me a little more about what you ate.';
+        historyRef.current = [...previous,
+          { role: 'user', content: message }, { role: 'assistant', content: text }];
+        setTurns(historyRef.current);
+        setTurn({ id: turnIdRef.current, kind: 'question', text });
+      }
     } catch (e) {
       // Her words survive a failed call — spoken or typed, they are back
-      // in the box, and the question she was answering stays up.
+      // in the box, and the conversation she was in stays up.
+      setTurns(previous);
       setDescribeText(message);
       setDescribeError(e instanceof Error
         ? (/search/i.test(e.message) ? e.message : `${e.message} You can search for the foods below instead.`)
@@ -547,16 +613,17 @@ export function LogFood() {
           </h2>
           <p className="text-[13px] text-[var(--sazon-muted)] mt-0.5">Say it, type it, or snap your plate and drinks — AI estimates it, you correct it before logging.</p>
           <div className="mt-3">
-            <VoiceDescribe slotLabel={slotLabel} question={question} busy={describeBusy}
-              onSubmit={(text) => void describe(text)} />
+            <VoiceDescribe slotLabel={slotLabel} turn={turn} turns={turns} busy={describeBusy}
+              onSubmit={(text) => void describe(text)}
+              onLogIt={() => void logStaged()} onRestart={restartConversation} />
           </div>
           <div className="flex gap-2 mt-3">
             <Input value={describeText} onChange={(e) => setDescribeText(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void describe(); }}
-              placeholder={question ? 'Type your answer…' : `Or type: what did you have for ${slotLabel.toLowerCase()}?`} aria-label="Describe your meal"
+              placeholder={turn && turn.kind !== 'logged' ? 'Type your answer…' : `Or type: what did you have for ${slotLabel.toLowerCase()}?`} aria-label="Describe your meal"
               className="flex-1 h-12 rounded-[16px] bg-[var(--sazon-surface)] border-[var(--sazon-border-soft)] text-[15px]" />
             <Button disabled={!describeText.trim() || describeBusy} onClick={() => void describe()} className="h-12 px-5">
-              {describeBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : question ? 'Send' : 'Add'}
+              {describeBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : turn && turn.kind !== 'logged' ? 'Send' : 'Add'}
             </Button>
           </div>
           <div className="flex gap-4 mt-2.5">
@@ -569,7 +636,6 @@ export function LogFood() {
               <ImagePlus className="w-4 h-4" /> Choose a photo
             </button>
           </div>
-          {describeBusy && <p className="text-sm text-[var(--sazon-muted)] mt-3">Breaking that down…</p>}
           {describeNote && <p className="text-sm text-[var(--sazon-muted)] leading-relaxed mt-3">{describeNote}</p>}
           {describeError && <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">{describeError}</p>}
           <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden"

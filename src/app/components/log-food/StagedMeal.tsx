@@ -72,7 +72,7 @@ function ItemRow({ item, onChange, onRemove }: {
       <div className="flex items-start gap-2">
         <div className="flex-1 min-w-0">
           <p className="text-[15px] font-extrabold leading-snug text-[var(--sazon-espresso)]">{item.foodItem.name}</p>
-          {item.foodItem.id?.startsWith('ai-log-') && (
+          {item.foodItem.id?.startsWith('ai-') && (
             <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-burgundy)] mt-0.5">
               AI estimate — check the amount
             </p>

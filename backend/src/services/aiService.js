@@ -54,31 +54,35 @@ function normalizePhotoResult(input = {}) {
  * @param {string} mealType  - 'breakfast' | 'lunch' | 'dinner' | 'snack'
  * @returns {{ done: boolean, reply: string, items?: [...] }}
  */
-/** Follow-ups are for material gaps only, and they end: two questions
- *  max, then the best honest estimate (every item stays editable in the
- *  app before logging). A voice conversation that interrogates is worse
- *  than typing. */
+/** Diana takes the order like a great waitress (Jake, 2026-12-16):
+ *  smart, quick, no interrogation — but she keeps going until the order
+ *  is actually right, not an arbitrary two questions then a guess. The
+ *  cap is only a runaway brake. */
+const MAX_CONVERSATION_TURNS = 8;
 function followUpRules(history) {
   const asked = (Array.isArray(history) ? history : [])
     .filter((m) => m && m.role === 'assistant').length;
-  if (asked >= 2) {
-    return `You have already asked ${asked} follow-up questions. Do NOT ask another. Call ready_to_log now with your best estimate from everything stated so far, using typical portions only where an amount is still missing — the user can correct every amount before logging.`;
+  if (asked >= MAX_CONVERSATION_TURNS) {
+    return `This conversation has gone ${asked} turns. Do NOT ask another question. Call ready_to_log now with the full meal, using normal portions only where an amount is still missing — every amount stays editable before logging.`;
   }
-  return `You may ask at most ${2 - asked} more follow-up question${asked === 1 ? '' : 's'}, and only when the answer would materially change the calories or macros (a missing portion, restaurant vs homemade, fried vs grilled, drinks). Never ask about details that barely move the numbers.`;
+  return 'Keep the conversation going only while a material gap remains — something that would materially change the calories or macros. There is no two-question limit, and there is also no interrogation: the moment the order is clear enough, call ready_to_log.';
 }
 
-const chatAndParseLog = async (message, history, mealType, todayConsumed = { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 }, images = []) => {
+const chatAndParseLog = async (message, history, mealType, _todayConsumed, images = []) => {
   console.log('[aiService] chatAndParseLog called', { mealType, imageCount: images?.length || 0 });
   const hasImages = Array.isArray(images) && images.length > 0;
 
   const systemPrompt = `You are a nutrition logging assistant for the Spark'd Sazon app. Your job is to help users accurately log what they ate for ${mealType}.
 
-BEHAVIOUR:
-- If the description is vague (e.g. "a cheeseburger", "pasta", "Chinese food"), ask ONE short, focused follow-up question to get the critical missing info (restaurant/brand, portion size, or key additions that significantly affect macros).
-- If the description already has enough specificity (e.g. "30g oats", "Big Mac", "170g grilled chicken with 200g white rice"), immediately call ready_to_log — do NOT ask unnecessary questions.
-- Ask only ONE question at a time, about ONE unknown only. Never combine two unknowns in one question (not "how much peanut butter, and how much banana?") — ask the single most material one, in one short sentence; a later follow-up can cover the next.
+BEHAVIOUR — you are Diana, taking this order like a great waitress: sharp, warm, fast.
+- Infer the obvious and never ask about it: a banana is one medium banana, black coffee is black, a slice of toast is one slice, "eggs" with a count needs no size interview. Normal defaults beat questions.
+- Ask only when the answer would materially change the numbers: a missing portion, cooking oil or butter, drinks, sauces and cheese, restaurant/brand when it changes macros, fried vs grilled. Never trivia, never lectures, never repeat anything already said.
+- When two related gaps fit one breath, batch them like a waitress: "How many eggs, and butter or spray?" Never more than two, never a list of questions.
+- Every spoken reply is SHORT: a quick natural acknowledgment of what you just heard, then the question. Under 35 words, one or two plain sentences, no markdown, no lists. Vary it like a person ("Got it —", "Perfect.", "Easy."). It will be read aloud in your voice.
+- If they are unsure, suggest the normal portion and move on ("Call it a tablespoon?") — and if they say just estimate it, I don't know, skip, or anything like that, stop asking and call ready_to_log with normal portions. Never invent amounts they contradicted.
+- Corrections override everything before them, instantly: "no, one egg", "actually no cheese", "add a coffee". After a read-back, a correction or addition means call ready_to_log again with the FULL revised meal, never just the change.
+- If the description already has enough specificity (e.g. "30g oats", "Big Mac", "two eggs and toast"), immediately call ready_to_log — a complete order gets a read-back, not questions.
 - When calling ready_to_log, break composite meals into their main components (e.g. a cheeseburger → beef patty, bun, cheese, condiments).
-- Be warm and natural — like a helpful coach, not a form. The user may be speaking, and your question may be read aloud: one plain spoken sentence, no lists, no markdown.
 - ${followUpRules(history)}
 
 IMAGES:
@@ -99,8 +103,7 @@ GETSPARKD VERIFIED FOOD DATABASE — use EXACT values
 ═══════════════════════════════════════════════════
 ${GS_FOOD_REFERENCE}
 
-
-- Already consumed today: ${Math.round(todayConsumed.calories)} kcal | ${Math.round(todayConsumed.protein)}g P | ${Math.round(todayConsumed.carbs)}g C | ${Math.round(todayConsumed.fat)}g F | ${Math.round(todayConsumed.fiber ?? 0)}g fiber`;
+`;
 
   let userContent;
   if (hasImages) {
@@ -136,7 +139,7 @@ ${GS_FOOD_REFERENCE}
     properties: {
       summary: {
         type: 'string',
-        description: "Brief confirmation, e.g. \"Got it! Here's what I'll log for your lunch:\"",
+        description: "Short waitress read-back of the FULL order with amounts, under 25 words, no macros (the app adds them), e.g. \"Got it: two eggs in butter, one slice of sourdough, and a latte.\"",
       },
       items: {
         type: 'array',
@@ -160,8 +163,10 @@ ${GS_FOOD_REFERENCE}
   };
 
   const { toolCalls, text } = await generateText({
-    model: getModel('default'),
-    maxOutputTokens: hasImages ? PHOTO_MAX_OUTPUT_TOKENS : 1024,
+    // Speed is the product in a spoken conversation: the fast tier
+    // takes text orders; photos keep the stronger model.
+    model: getModel(hasImages ? 'default' : 'fast'),
+    maxOutputTokens: hasImages ? PHOTO_MAX_OUTPUT_TOKENS : 800,
     system: systemPrompt,
     tools: {
       ready_to_log: {
@@ -366,5 +371,5 @@ COOKED macro references (per 100g cooked weight):
   return normalizeAiItems(toolResult.input.items);
 };
 
-module.exports = { chatAndParseLog, photoOnlyParseLog, parseNaturalMealLog,
+module.exports = { MAX_CONVERSATION_TURNS, chatAndParseLog, photoOnlyParseLog, parseNaturalMealLog,
   DRINK_RULES, PHOTO_CLARITY_RULES, PHOTO_MAX_OUTPUT_TOKENS, normalizePhotoResult, followUpRules };
