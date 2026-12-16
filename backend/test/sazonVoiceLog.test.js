@@ -110,20 +110,18 @@ test('talk-back: speaks the question, stops before listening, absent is false', 
   assert.equal(spoken.at(-1).volume, 0); // silent iOS unlock inside the tap
 });
 
-test('AI follow-ups: material only, two max, then editable estimate', () => {
-  assert.match(followUpRules([]), /at most 2 more/);
+test('AI follow-ups: material only, no two-question cap, runaway brake', () => {
+  assert.match(followUpRules([]), /no two-question limit/);
   assert.match(followUpRules([]), /materially change/);
-  assert.match(followUpRules([{ role: 'assistant', content: 'q' }]), /at most 1 more follow-up question,/);
-  const capped = followUpRules([
-    { role: 'user', content: 'burger' }, { role: 'assistant', content: 'q1' },
-    { role: 'user', content: 'big' }, { role: 'assistant', content: 'q2' },
-  ]);
+  const three = Array.from({ length: 3 }, (_, i) => ({ role: 'assistant', content: `q${i}` }));
+  assert.match(followUpRules(three), /Keep the conversation going/);
+  const capped = followUpRules(
+    Array.from({ length: 8 }, (_, i) => ({ role: 'assistant', content: `q${i}` })));
   assert.match(capped, /Do NOT ask another/);
   assert.match(capped, /ready_to_log/);
-  assert.match(capped, /correct every amount/);
   const src = fs.readFileSync(path.join(__dirname, '../src/services/aiService.js'), 'utf8');
   assert.match(src, /\$\{followUpRules\(history\)\}/);
-  assert.match(src, /read aloud: one plain spoken sentence/);
+  assert.match(src, /like a great waitress/);
 });
 
 test('logger wiring: big mic, big question, history kept, stay on Log', () => {
@@ -133,20 +131,20 @@ test('logger wiring: big mic, big question, history kept, stay on Log', () => {
     path.join(__dirname, '../../src/app/components/log-food/VoiceDescribe.tsx'), 'utf8');
   assert.match(voice, /Tap and tell me what you ate/);
   assert.match(voice, /min-h-\[84px\]/);
-  assert.match(voice, /One quick question/);
+  assert.match(voice, /Diana asks/);
   assert.match(voice, /text-\[24px\]/);
   assert.match(voice, /Tap and answer/);
   assert.match(voice, /scrollIntoView/);
   assert.match(voice, /ElevenLabs to turn into text/);
   assert.match(voice, /do not store the audio/);
   // Same AI conversation across answers; question is state, not a note.
-  assert.match(log, /aiService\.logChat\(message, historyRef\.current, choice\.type\)/);
-  assert.match(log, /else setQuestion\(result\.reply/);
+  assert.match(log, /aiService\.logChat\(message, previous, choice\.type\)/);
+  assert.match(log, /kind: 'question'/);
   assert.match(log, /setDescribeText\(message\);/); // failed call keeps her words
   // PR #24: logging still finishes in place, no navigation in finish().
   const finish = log.slice(log.indexOf('const finish'), log.indexOf('const logStaged'));
   assert.doesNotMatch(finish, /^\s*navigate\(/m);
-  assert.match(finish, /setQuestion\(null\)/);
+  assert.match(finish, /setTurn\(null\)/);
 });
 
 /* Jake's iPhone, 2026-12-13: the initial mic heard him, the follow-up
@@ -297,15 +295,18 @@ test('full mocked flow: meal heard, recognizer released, question spoken, fresh 
   })();
 });
 
-test('follow-up wiring: no prime on answer, tap-again notice, one unknown per question', () => {
+test('follow-up wiring: no prime on answer, tap-again notice, batched related gaps', () => {
   const voice = fs.readFileSync(
     path.join(__dirname, '../../src/app/components/log-food/VoiceDescribe.tsx'), 'utf8');
   assert.match(voice, /if \(!question\) primeSpeech/);
   assert.match(voice, /listenGate\(win\(\), speakingRef\.current\) === 'stopped-question'/);
-  assert.match(voice, /Question stopped\. Tap the microphone again and answer\./);
+  assert.match(voice, /Diana stopped\. Tap the microphone again and answer\./);
   assert.match(voice, /\(voice: \{voiceError\.code\}\)/);
   assert.doesNotMatch(voice, /setTimeout/); // no timer breaks Safari's gesture
   const ai = fs.readFileSync(path.join(__dirname, '../src/services/aiService.js'), 'utf8');
-  assert.match(ai, /ONE unknown only/);
-  assert.match(ai, /Never combine two unknowns/);
+  assert.match(ai, /batch them like a waitress/);
+  assert.match(ai, /Never more than two/);
+  assert.match(ai, /Infer the obvious/);
+  assert.match(ai, /just estimate it/);
+  assert.match(ai, /FULL revised meal/);
 });

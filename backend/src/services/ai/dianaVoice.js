@@ -4,7 +4,7 @@
  * Jake, 2026-12-16: the browser-default voice "sounds awful" and Diana
  * already has an ElevenLabs voice. This is deliberately NOT a general
  * text-to-speech proxy: the route sits behind auth, tenant isolation and
- * entitlement, and this service only accepts one short question, rate
+ * entitlement, and this service only accepts one short turn, rate
  * limits each user, times out, and caches identical questions briefly in
  * memory. The API key and voice ID live only in backend env; neither is
  * logged or sent to the browser. Missing config or an ElevenLabs failure
@@ -15,9 +15,9 @@
 const crypto = require('crypto');
 
 const DEFAULT_MODEL_ID = 'eleven_flash_v2_5'; // ultra-low latency, real-time
-const MAX_QUESTION_CHARS = 280;
+const MAX_QUESTION_CHARS = 640; // a question, or a read-back with macros
 const RATE_WINDOW_MS = 10 * 60 * 1000;
-const RATE_LIMIT = 30;
+const RATE_LIMIT = 60; // a conversation is several short turns
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 50;
 const TIMEOUT_MS = 12000;
@@ -60,7 +60,7 @@ function validateQuestion(text) {
   const cleaned = cleanSpokenText(text);
   if (!cleaned) throw voiceError('1. A question is required.', 422, 'DIANA_VOICE_INVALID');
   if (cleaned.length > MAX_QUESTION_CHARS) {
-    throw voiceError('1. That question is too long to read aloud.', 422, 'DIANA_VOICE_TOO_LONG');
+    throw voiceError('1. That turn is too long to read aloud.', 422, 'DIANA_VOICE_TOO_LONG');
   }
   if (/https?:\/\/|www\./i.test(cleaned)) {
     throw voiceError('1. Links are not read aloud.', 422, 'DIANA_VOICE_INVALID');
@@ -119,7 +119,7 @@ async function synthesizeQuestion(text, userId, deps = {}) {
   let response;
   try {
     response = await fetchFn(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
       {
         method: 'POST',
         headers: {
