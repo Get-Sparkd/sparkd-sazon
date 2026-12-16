@@ -145,6 +145,7 @@ export interface SynthesisLike {
 /** Spoken copy only; the written question is never changed. */
 export function cleanSpokenText(text: string): string {
   return String(text || '')
+    .replace(/\[[^\]]{1,60}\]/g, ' ')
     .replace(/[*_`#>]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/(\d+(?:\.\d+)?)\s*g\b/gi, '$1 grams')

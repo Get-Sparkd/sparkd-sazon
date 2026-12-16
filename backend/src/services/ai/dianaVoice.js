@@ -22,6 +22,34 @@ const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 50;
 const TIMEOUT_MS = 12000;
 
+/**
+ * Jake, 2026-12-16: "chill, spanish accent, calm, energetic, fast."
+ * Flash v2.5 has no descriptive voice prompt and does not perform
+ * bracketed audio tags (those are Eleven v3/v4; Flash reads them aloud),
+ * so the direction becomes real voice settings plus short spoken lines.
+ * The accent itself comes from Diana's clone: high similarity and
+ * speaker boost keep her, moderate style lets her cadence through
+ * without caricature, stability just above the middle stays calm
+ * without going flat, and 1.08 speed is quick, not rushed. Flash stays
+ * the default for waitress latency; ELEVENLABS_MODEL_ID can override it.
+ */
+const VOICE_SETTINGS = Object.freeze({
+  stability: 0.55,
+  similarity_boost: 0.88,
+  style: 0.3,
+  use_speaker_boost: true,
+  speed: 1.08,
+});
+const VOICE_TUNING_VERSION = 'chill-calm-energetic-fast-v1';
+
+/** Eleven v3/v4 take stability, not Flash's style/speed sliders. */
+function voiceSettingsForModel(modelId) {
+  if (/^eleven_v[34]/.test(String(modelId || ''))) {
+    return { stability: VOICE_SETTINGS.stability };
+  }
+  return VOICE_SETTINGS;
+}
+
 const cache = new Map();
 const requests = new Map();
 
@@ -43,6 +71,9 @@ function dianaVoiceConfigured() {
 /** Spoken copy only; the written question is never changed. */
 function cleanSpokenText(text) {
   return String(text || '')
+    // Flash reads Eleven v3/v4 audio tags aloud, so stage directions
+    // never reach it, even if a model emits one.
+    .replace(/\[[^\]]{1,60}\]/g, ' ')
     .replace(/[*_`#>]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/(\d+(?:\.\d+)?)\s*g\b/gi, '$1 grams')
@@ -99,8 +130,12 @@ async function synthesizeQuestion(text, userId, deps = {}) {
   const now = deps.now ? deps.now() : Date.now();
   const modelId = env('ELEVENLABS_MODEL_ID') || DEFAULT_MODEL_ID;
   const voiceId = env('ELEVENLABS_DIANA_VOICE_ID');
+  const voiceSettings = voiceSettingsForModel(modelId);
+  // Settings and tuning version are in the key: retuning Diana must
+  // never serve an hour of the old voice from cache.
   const cacheKey = crypto.createHash('sha256')
-    .update(`${modelId}\n${voiceId}\n${question}`).digest('hex');
+    .update(`${VOICE_TUNING_VERSION}\n${JSON.stringify(voiceSettings)}\n${modelId}\n${voiceId}\n${question}`)
+    .digest('hex');
   const hit = cache.get(cacheKey);
   if (hit && now - hit.at < CACHE_TTL_MS) {
     return { audio: hit.audio, contentType: hit.contentType, cached: true };
@@ -130,13 +165,12 @@ async function synthesizeQuestion(text, userId, deps = {}) {
         body: JSON.stringify({
           text: question,
           model_id: modelId,
-          language_code: 'en',
-          voice_settings: {
-            stability: 0.45,
-            similarity_boost: 0.8,
-            style: 0.2,
-            use_speaker_boost: true,
-          },
+          // Language enforcement is a Flash v2.5 feature; other models
+          // detect from the text and can reject the field. This flow is
+          // English (Scribe and the read-back are too), with Diana's
+          // natural accent coming from her clone, not a language switch.
+          ...(modelId === DEFAULT_MODEL_ID ? { language_code: 'en' } : {}),
+          voice_settings: voiceSettings,
         }),
         signal: controller.signal,
       },
@@ -173,6 +207,9 @@ module.exports = {
   validateQuestion,
   resetDianaVoiceStateForTests,
   DEFAULT_MODEL_ID,
+  VOICE_SETTINGS,
+  VOICE_TUNING_VERSION,
+  voiceSettingsForModel,
   MAX_QUESTION_CHARS,
   RATE_LIMIT,
 };
