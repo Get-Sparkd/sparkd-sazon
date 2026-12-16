@@ -11,10 +11,8 @@
  * iOS quirks baked in: recognition must start inside the tap, and
  * `continuous` can hold the iPhone mic open without ever returning final
  * text — so one utterance per tap (continuous: false), interim results
- * shown live when the browser sends them, and the session ends itself
- * when she stops talking. No raw audio ever reaches our server: the
- * browser vendor transcribes (Apple in Safari, Google in Chrome) and we
- * only receive text.
+ * shown live when the browser sends them. That path is fallback only
+ * now; the recorder below is primary (see voiceMode).
  */
 
 export interface RecognitionResultLike {
@@ -378,14 +376,15 @@ export function canRecord(win: Record<string, unknown>): boolean {
     && typeof nav(win).mediaDevices?.getUserMedia === 'function';
 }
 
-/** Which mic this device gets. Browser speech where it works (free, no
- *  upload); the recorder on the iPhone home-screen app and anywhere the
- *  browser has no recognizer; 'none' only when neither exists. */
+/** Which mic this device gets. Recorder FIRST wherever it exists:
+ *  Jake's iPhone Safari tab (2026-12-16) had a recognizer, so PR #28
+ *  never recorded, and Web Speech ended without results. A clip the
+ *  user starts and stops herself does not cut off on pauses or go deaf
+ *  in Private Safari / the home-screen app. Browser speech only when
+ *  recording is unavailable or transcription fails; 'none' if neither. */
 export function voiceMode(win: Record<string, unknown>): VoiceMode {
-  const recognizer = recognitionCtor(win) !== null;
-  const recorder = canRecord(win);
-  if (recorder && (!recognizer || (isIOS(win) && isInstalledApp(win)))) return 'recorder';
-  if (recognizer) return 'browser';
+  if (canRecord(win)) return 'recorder';
+  if (recognitionCtor(win) !== null) return 'browser';
   return 'none';
 }
 
@@ -416,7 +415,7 @@ export function recorderErrorCode(err: unknown): string {
 
 export interface RecordHandlers {
   onStarted: () => void;
-  onAudio: (audio: Blob) => void;
+  onAudio: (audio: Blob, durationMs: number) => void;
   onError: (message: string, code: string) => void;
 }
 
@@ -430,8 +429,8 @@ interface RecorderLike {
   stop: () => void;
 }
 
-/** Longest clip: a meal fits in 30 seconds and it keeps uploads small. */
-export const MAX_RECORD_MS = 30_000;
+/** Longest clip: manual Done, generous 60 seconds, never a pause cutoff. */
+export const MAX_RECORD_MS = 60_000;
 
 /**
  * One tap, one clip. getUserMedia is called inside the tap (iOS needs the
@@ -448,6 +447,7 @@ export function recordOnce(win: Record<string, unknown>, handlers: RecordHandler
   let cancelled = false;
   let stopRequested = false;
   let limit: unknown = null;
+  let startedAt = 0;
   const chunks: Blob[] = [];
 
   const release = () => {
@@ -480,8 +480,9 @@ export function recordOnce(win: Record<string, unknown>, handlers: RecordHandler
       const mime = recorder?.mimeType || type || 'audio/webm';
       const blob = new Blob(chunks, { type: mime });
       if (blob.size === 0) { handlers.onError(speechErrorMessage('no-speech'), 'no-speech'); return; }
-      handlers.onAudio(blob);
+      handlers.onAudio(blob, startedAt ? Date.now() - startedAt : 0);
     };
+    startedAt = Date.now();
     recorder.start();
     limit = timers.setTimeout(stopRecorder, MAX_RECORD_MS);
     handlers.onStarted();

@@ -15,11 +15,11 @@ try {
   photoUpload = upload.fields([{ name: 'photos', maxCount: 5 }]);
 } catch (_) {}
 
-// One short voice clip (about 30 seconds max on the phone; 10 MB cap).
+// One short voice clip (60 seconds max on the phone; 4 MB cap, under Vercel's body limit).
 let audioUpload = (_req, _res, next) => next();
 try {
   const multer = require('multer');
-  audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } }).single('audio');
+  audioUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1 } }).single('audio');
 } catch (_) {}
 
 router.use(protect);

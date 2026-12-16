@@ -137,7 +137,8 @@ test('logger wiring: big mic, big question, history kept, stay on Log', () => {
   assert.match(voice, /text-\[24px\]/);
   assert.match(voice, /Tap and answer/);
   assert.match(voice, /scrollIntoView/);
-  assert.match(voice, /never a recording/);
+  assert.match(voice, /ElevenLabs to turn into text/);
+  assert.match(voice, /do not store the audio/);
   // Same AI conversation across answers; question is state, not a note.
   assert.match(log, /aiService\.logChat\(message, historyRef\.current, choice\.type\)/);
   assert.match(log, /else setQuestion\(result\.reply/);

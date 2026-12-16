@@ -116,9 +116,11 @@ export function PrivacyPolicy() {
 
           <SubHeading>2.5 Information We Do Not Collect</SubHeading>
           <P>
-            We do not collect precise GPS location, contacts, microphone audio, biometric identifiers
+            We do not collect precise GPS location, contacts, biometric identifiers
             or information from third-party social networks unless you
-            explicitly grant such access.
+            explicitly grant such access. If you tap the microphone, your short
+            voice clip is sent to our server and ElevenLabs only to turn it
+            into text for your food log; we do not store the audio.
           </P>
         </Section>
 

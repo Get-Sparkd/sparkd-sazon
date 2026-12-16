@@ -141,11 +141,11 @@ const transcribe = async (req, res, next) => {
     if (!file || !file.buffer || file.buffer.length === 0) {
       return res.status(400).json({ success: false, message: 'No audio was received. Try again, or type it below.' });
     }
-    const text = await transcribeAudio({ buffer: file.buffer, mediaType: file.mimetype });
+    const text = await transcribeAudio({ buffer: file.buffer, mediaType: file.mimetype, userId: req.user._id, durationMs: Number(req.body?.durationMs) || undefined });
     res.status(200).json({ success: true, data: { text } });
   } catch (error) {
-    if (error.statusCode === 503) {
-      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    if (error.statusCode && error.code) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
     }
     next(error);
   }
