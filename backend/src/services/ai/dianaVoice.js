@@ -14,42 +14,47 @@
 
 const crypto = require('crypto');
 
-const DEFAULT_MODEL_ID = 'eleven_flash_v2_5'; // ultra-low latency, real-time
+const DEFAULT_MODEL_ID = 'eleven_v4'; // Jake's reference clip model
+const FALLBACK_MODEL_ID = 'eleven_flash_v2_5';
+const OUTPUT_FORMAT = 'mp3_44100_128'; // reference clip: 44.1kHz, 128kbps
 const MAX_QUESTION_CHARS = 640; // a question, or a read-back with macros
 const RATE_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT = 60; // a conversation is several short turns
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 50;
-const TIMEOUT_MS = 12000;
+const TIMEOUT_MS = 20000; // v4 is standard latency, not Flash
 
 /**
- * Jake, 2026-12-17: replace slow with smooth.
- * Direction is now chill, Spanish accent, calm, smooth. Flash v2.5 has no
- * descriptive voice prompt and does not perform bracketed audio tags
- * (those are Eleven v3/v4; Flash reads them aloud), so the direction
- * becomes real voice settings plus short spoken lines. The accent itself
- * comes from Diana's clone: high similarity and speaker boost keep her,
- * low style keeps the cadence gentle without caricature, higher
- * stability keeps delivery steady and even, and 0.97 speed is a natural
- * relaxed pace, neither dragged nor rushed. Flash stays the default so
- * her replies arrive promptly; ELEVENLABS_MODEL_ID can
- * override it.
+ * Jake, 2026-12-17: still robotic, with a Diana reference clip made on
+ * Eleven v4 at 44.1kHz/128kbps. The app had traded quality away twice:
+ * Flash v2.5 plus the smallest 22.05kHz/32kbps MP3, then stability 0.70
+ * and low style flattened her further. Match the reference instead:
+ * eleven_v4, 128kbps, and near-default settings. V4 supports only
+ * stability and similarity_boost here (no style, speed or speaker
+ * boost); 0.50 stability is ElevenLabs' expressive/consistent default,
+ * 0.80 similarity stays close to Diana without pushing clone artifacts
+ * like 0.88 can. Chill, calm and smooth come from the spoken lines.
+ * Flash remains only if v4 is unavailable on the account.
  */
 const VOICE_SETTINGS = Object.freeze({
-  stability: 0.70,
-  similarity_boost: 0.88,
-  style: 0.15,
+  stability: 0.50,
+  similarity_boost: 0.80,
+});
+const FLASH_VOICE_SETTINGS = Object.freeze({
+  stability: 0.50,
+  similarity_boost: 0.80,
+  style: 0.20,
   use_speaker_boost: true,
   speed: 0.97,
 });
-const VOICE_TUNING_VERSION = 'chill-calm-smooth-v3';
+const VOICE_TUNING_VERSION = 'diana-v4-reference-v4';
 
-/** Eleven v3/v4 take stability, not Flash's style/speed sliders. */
+/** Only fields each model actually controls; unsupported sliders fail silently. */
 function voiceSettingsForModel(modelId) {
-  if (/^eleven_v[34]/.test(String(modelId || ''))) {
-    return { stability: VOICE_SETTINGS.stability };
-  }
-  return VOICE_SETTINGS;
+  const id = String(modelId || '');
+  if (/^eleven_v4/.test(id)) return VOICE_SETTINGS;
+  if (/^eleven_v3/.test(id)) return { stability: VOICE_SETTINGS.stability };
+  return FLASH_VOICE_SETTINGS;
 }
 
 const cache = new Map();
@@ -73,8 +78,8 @@ function dianaVoiceConfigured() {
 /** Spoken copy only; the written question is never changed. */
 function cleanSpokenText(text) {
   return String(text || '')
-    // Flash reads Eleven v3/v4 audio tags aloud, so stage directions
-    // never reach it, even if a model emits one.
+    // Stage directions are stripped for every model: the fallback
+    // would read them aloud, and Diana needs no acted tags.
     .replace(/\[[^\]]{1,60}\]/g, ' ')
     .replace(/[*_`#>]/g, '')
     .replace(/\s+/g, ' ')
@@ -140,7 +145,7 @@ async function synthesizeQuestion(text, userId, deps = {}) {
     .digest('hex');
   const hit = cache.get(cacheKey);
   if (hit && now - hit.at < CACHE_TTL_MS) {
-    return { audio: hit.audio, contentType: hit.contentType, cached: true };
+    return { audio: hit.audio, contentType: hit.contentType, modelId: hit.modelId, cached: true };
   }
   if (hit) cache.delete(cacheKey);
 
@@ -150,51 +155,56 @@ async function synthesizeQuestion(text, userId, deps = {}) {
   // 3. ElevenLabs, backend only. Upstream bodies are never forwarded:
   //    they can carry account detail and the app only needs fallback.
   const fetchFn = deps.fetch || globalThis.fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  if (typeof timer.unref === 'function') timer.unref();
-  let response;
-  try {
-    response = await fetchFn(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
-      {
-        method: 'POST',
-        headers: {
-          'xi-api-key': env('ELEVENLABS_API_KEY'),
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
+  const models = env('ELEVENLABS_MODEL_ID') ? [modelId] : [DEFAULT_MODEL_ID, FALLBACK_MODEL_ID];
+  let audio;
+  let contentType;
+  let usedModelId;
+  for (const attemptModelId of models) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    try {
+      const response = await fetchFn(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${OUTPUT_FORMAT}`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': env('ELEVENLABS_API_KEY'),
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text: question,
+            model_id: attemptModelId,
+            apply_text_normalization: 'on',
+            ...(/^(eleven_v4|eleven_flash_v2_5)/.test(attemptModelId)
+              ? { language_code: 'en' } : {}),
+            voice_settings: voiceSettingsForModel(attemptModelId),
+          }),
+          signal: controller.signal,
         },
-        body: JSON.stringify({
-          text: question,
-          model_id: modelId,
-          // Language enforcement is a Flash v2.5 feature; other models
-          // detect from the text and can reject the field. This flow is
-          // English (Scribe and the read-back are too), with Diana's
-          // natural accent coming from her clone, not a language switch.
-          ...(modelId === DEFAULT_MODEL_ID ? { language_code: 'en' } : {}),
-          voice_settings: voiceSettings,
-        }),
-        signal: controller.signal,
-      },
-    );
-  } catch {
-    throw voiceError("3. Diana's voice did not answer.", 502, 'DIANA_VOICE_UNAVAILABLE');
-  } finally {
-    clearTimeout(timer);
+      );
+      if (!response || !response.ok) continue;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!bytes.length) continue;
+      audio = bytes;
+      usedModelId = attemptModelId;
+      contentType = String(response.headers?.get?.('content-type') || 'audio/mpeg')
+        .split(';')[0].trim() || 'audio/mpeg';
+      break;
+    } catch {
+      // V4 access/network failure gets one Flash attempt; an explicit
+      // env model is respected and never silently swapped.
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  if (!response || !response.ok) {
+  if (!audio) {
     throw voiceError("3. Diana's voice did not answer.", 502, 'DIANA_VOICE_UNAVAILABLE');
   }
-  const audio = Buffer.from(await response.arrayBuffer());
-  if (!audio.length) {
-    throw voiceError("3. Diana's voice returned no audio.", 502, 'DIANA_VOICE_UNAVAILABLE');
-  }
-  const contentType = String(response.headers?.get?.('content-type') || 'audio/mpeg')
-    .split(';')[0].trim() || 'audio/mpeg';
-
-  cache.set(cacheKey, { audio, contentType, at: now });
+  cache.set(cacheKey, { audio, contentType, modelId: usedModelId, at: now });
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-  return { audio, contentType, cached: false };
+  return { audio, contentType, modelId: usedModelId, cached: false };
 }
 
 function resetDianaVoiceStateForTests() {
@@ -209,6 +219,8 @@ module.exports = {
   validateQuestion,
   resetDianaVoiceStateForTests,
   DEFAULT_MODEL_ID,
+  FALLBACK_MODEL_ID,
+  OUTPUT_FORMAT,
   VOICE_SETTINGS,
   VOICE_TUNING_VERSION,
   voiceSettingsForModel,

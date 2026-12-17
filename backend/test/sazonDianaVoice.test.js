@@ -46,7 +46,7 @@ test('short questions only: length, links, spoken units', async () => {
   assert.equal(speech.cleanSpokenText('Was it **30g**?'), 'Was it 30 grams?');
 });
 
-test('backend call: Diana voice, Flash model, key header only, cache', async () => {
+test('backend call: Diana v4 reference model and format, key header only, cache', async () => {
   configure();
   const calls = [];
   const fetch = async (url, options) => { calls.push({ url, options }); return audioResponse(); };
@@ -58,25 +58,24 @@ test('backend call: Diana voice, Flash model, key header only, cache', async () 
   assert.match(calls[0].url, /api\.elevenlabs\.io\/v1\/text-to-speech\/test-voice/);
   assert.equal(calls[0].options.headers['xi-api-key'], 'test-key-not-real');
   const body = JSON.parse(calls[0].options.body);
-  assert.equal(body.model_id, 'eleven_flash_v2_5');
+  assert.equal(body.model_id, 'eleven_v4');
+  assert.match(calls[0].url, /output_format=mp3_44100_128/);
+  assert.equal(body.apply_text_normalization, 'on');
+  assert.equal(first.modelId, 'eleven_v4');
   assert.equal(body.text, 'How much peanut butter?');
   assert.equal(body.language_code, 'en');
-  // Jake: chill, Spanish accent, calm, smooth. Flash has no
-  // voice prompt, so this is settings, not stage directions.
-  assert.deepEqual(body.voice_settings, {
-    stability: 0.70, similarity_boost: 0.88, style: 0.15,
-    use_speaker_boost: true, speed: 0.97,
-  });
+  // Reference clip settings: v4 controls only these two.
+  assert.deepEqual(body.voice_settings, { stability: 0.50, similarity_boost: 0.80 });
   assert.doesNotMatch(calls[0].url, /test-key/);
 });
 
-test('audio tags never reach Flash; v3/v4 override gets supported fields only', async () => {
+test('tags stripped; model overrides get supported fields; v4 failure falls to Flash', async () => {
   configure();
   assert.equal(voice.cleanSpokenText('[chill] Perfecto, how many eggs?'),
     'Perfecto, how many eggs?');
   assert.equal(speech.cleanSpokenText('[calm] Vamos?'), 'Vamos?');
-  assert.deepEqual(voice.voiceSettingsForModel('eleven_v3'), { stability: 0.70 });
-  assert.deepEqual(voice.voiceSettingsForModel('eleven_v4_turbo'), { stability: 0.70 });
+  assert.deepEqual(voice.voiceSettingsForModel('eleven_v3'), { stability: 0.50 });
+  assert.deepEqual(voice.voiceSettingsForModel('eleven_v4_turbo'), { stability: 0.50, similarity_boost: 0.80 });
   process.env.ELEVENLABS_MODEL_ID = 'eleven_v3';
   const calls = [];
   await voice.synthesizeQuestion('How many eggs?', 'u2', {
@@ -84,7 +83,18 @@ test('audio tags never reach Flash; v3/v4 override gets supported fields only', 
   });
   const body = JSON.parse(calls[0].options.body);
   assert.equal(body.language_code, undefined);
-  assert.deepEqual(body.voice_settings, { stability: 0.70 });
+  assert.deepEqual(body.voice_settings, { stability: 0.50 });
+  delete process.env.ELEVENLABS_MODEL_ID;
+  const attempts = [];
+  const backup = await voice.synthesizeQuestion('Backup please?', 'u3', {
+    fetch: async (_url, options) => {
+      attempts.push(JSON.parse(options.body));
+      return attempts.length === 1 ? { ok: false } : audioResponse();
+    },
+  });
+  assert.deepEqual(attempts.map((x) => x.model_id), ['eleven_v4', 'eleven_flash_v2_5']);
+  assert.equal(backup.modelId, 'eleven_flash_v2_5');
+  assert.equal(attempts[1].voice_settings.speed, 0.97);
   const service = fs.readFileSync(path.join(__dirname, '../src/services/aiService.js'), 'utf8');
   assert.match(service, /chill, calm, smooth/);
   assert.doesNotMatch(service, /energetic, fast|calm, slow|unhurried/);

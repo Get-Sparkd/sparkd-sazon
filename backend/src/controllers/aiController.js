@@ -161,6 +161,7 @@ const questionVoice = async (req, res, next) => {
       'Content-Type': result.contentType,
       'Content-Length': result.audio.length,
       'Cache-Control': 'private, no-store',
+      'X-Sazon-Voice-Model': result.modelId || '',
     });
     return res.status(200).send(result.audio);
   } catch (error) {
