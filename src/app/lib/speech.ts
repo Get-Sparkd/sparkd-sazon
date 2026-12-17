@@ -231,7 +231,7 @@ export function speakText(
   const voice = pickBrowserVoice(synthesis.getVoices?.() || cachedVoices);
   if (voice) utterance.voice = voice;
   utterance.lang = voice?.lang || 'en-US';
-  utterance.rate = 0.98;
+  utterance.rate = 0.86; // slow and calm, matching Diana's ElevenLabs tuning
   utterance.pitch = 1;
   let done = false;
   const finish = () => { if (!done) { done = true; onDone?.(); } };
