@@ -27,6 +27,7 @@
  */
 const mongoose = require('mongoose');
 const CoachRecipe = require('../../models/CoachRecipe');
+const { clientVisibleRecipes } = require('./menuOwner');
 const SazonPlanner = require('../../models/SazonPlanner');
 const SazonDayPlan = require('../../models/SazonDayPlan');
 const engine = require('./engine');
@@ -93,7 +94,7 @@ function display(amount, unit) {
 }
 
 async function publishedValid() {
-  const recipes = await CoachRecipe.find({ status: 'published' }).lean();
+  const recipes = await CoachRecipe.find({ status: 'published', $and: [await clientVisibleRecipes()] }).lean();
   recipes.sort(sazon.menuOrder); // new dishes lead, same as the Menu
   const foodMap = await sazon.foodsById(recipes.flatMap((r) => (r.ingredients || []).map((i) => i.foodId)));
   const valid = []; const unavailable = [];

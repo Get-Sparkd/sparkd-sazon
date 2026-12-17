@@ -35,6 +35,7 @@ before(async () => {
   process.env.SAZON_AUTO_SEED_MENU = 'false';
   delete process.env.PAYWALL_ENABLED;
   process.env.COACH_EMAILS = ' Coach@Global.Test ';
+  process.env.MENU_COACH_EMAIL = ' COACH@global.TEST '; // exact owner, case-insensitive
   mongoose = require('mongoose');
   await mongoose.connect(`${base.replace(/\/$/, '')}-coachglobal`);
   await mongoose.connection.dropDatabase();
@@ -280,9 +281,9 @@ maybe('backfill: idempotent, stored category, client untouched, unknown flagged'
   });
   const svc = require('../src/services/myRecipeService');
   const first = await svc.promoteCoachPersonalRecipes();
-  assert.deepEqual(first, { promoted: 1, skipped: 1 });
+  assert.deepEqual(first, { promoted: 1, skipped: 1, remediated: 0 });
   const second = await svc.promoteCoachPersonalRecipes();
-  assert.deepEqual(second, { promoted: 0, skipped: 1 });
+  assert.deepEqual(second, { promoted: 0, skipped: 1, remediated: 0 });
   const promoted = await require('../src/models/CoachRecipe').find({ name: 'Old Private Snack' }).lean();
   assert.equal(promoted.length, 1);
   assert.equal(promoted[0].category, 'snack');
@@ -300,4 +301,73 @@ test('tags: catalog fixed respected, no macro invented for a plain apple', () =>
   assert.deepEqual(tagsForItems([apple]), ['carb']);
   assert.deepEqual(tagsForItems(BOWL, new Map([['cg-rice', { defaultRole: 'fixed' }]])),
     ['protein', 'fixed', 'fat']);
+});
+
+maybe('menu owner only: other coach personal/logger private, legacy hidden, panel is Diana\'s', async () => {
+  const User = require('../src/models/User');
+  const CoachRecipe = require('../src/models/CoachRecipe');
+  const MyRecipe = require('../src/models/MyRecipe');
+  // late@global.test was promoted to coach above — coach access, not menu ownership.
+  const adminUser = await User.findOne({ email: 'late@global.test' }).lean();
+  assert.equal(adminUser.role, 'coach');
+  const login = await call('POST', '/auth/login', { body: { email: 'late@global.test', password: 'test-pass-1' } });
+  assert.equal(login.status, 200, login.text);
+  const admin = login.data.accessToken;
+  await call('PUT', '/sazon/setup', { token: admin, body: {
+    targets: { calories: 1800, protein: 150, carbs: 170, fat: 58 },
+    mealCounts: { breakfast: 1, lunch: 1, dinner: 1, snack: 1 } } });
+
+  const mine = await call('POST', '/my-recipes', { token: admin, body: {
+    name: 'Admin Private Bowl', mealType: 'breakfast', photoBase64: PHOTO,
+    items: [{ foodItem: YOGURT, quantity: 200 }] } });
+  assert.equal(mine.status, 201, mine.text);
+  assert.notEqual(mine.data.global, true);
+  assert.equal(await MyRecipe.countDocuments({ userId: adminUser._id, name: 'Admin Private Bowl' }), 1);
+  assert.equal(await CoachRecipe.countDocuments({ name: 'Admin Private Bowl' }), 0);
+
+  // Logger save path: log, then save those meals as a recipe.
+  const logged = await call('POST', '/my-recipes/log-items', { token: admin, body: {
+    date: '2026-12-20', mealType: 'breakfast', items: [{ foodItem: YOGURT, quantity: 200 }] } });
+  assert.ok([200, 201].includes(logged.status), logged.text);
+  const mealIds = (logged.data.meals || []).map((m) => m._id || m.id);
+  const fromMeals = await call('POST', '/my-recipes/from-meals', { token: admin, body: {
+    name: 'Admin Logger Bowl', mealType: 'breakfast', photoBase64: PHOTO, mealIds } });
+  assert.equal(fromMeals.status, 201, fromMeals.text);
+  assert.equal(await CoachRecipe.countDocuments({ name: 'Admin Logger Bowl' }), 0);
+
+  // Legacy bug record + a seeded book record under the wrong coach.
+  const legacy = await CoachRecipe.create({ coachId: adminUser._id, name: 'Legacy Admin Global',
+    category: 'breakfast', status: 'published', coachPersonal: true, menuTopAt: new Date(),
+    ingredients: [{ foodId: 'cg-yogurt', amount: 200, tag: 'protein' }] });
+  const seededId = require('../src/data/menu/recipes.json')[0].sourceId;
+  await CoachRecipe.create({ coachId: adminUser._id, name: 'Seeded Under Admin', externalId: seededId,
+    category: 'breakfast', status: 'published', sortOrder: 5,
+    ingredients: [{ foodId: 'cg-yogurt', amount: 200, tag: 'protein' }] });
+  let names = (await menu('breakfasts', 'breakfast-1')).recipes.map((r) => r.name);
+  assert.ok(!names.includes('Admin Private Bowl') && !names.includes('Admin Logger Bowl')
+    && !names.includes('Legacy Admin Global') && !names.includes('Ana Secret Bowl'), names.join(','));
+  assert.ok(names.includes('Seeded Under Admin'));
+  assert.equal((await call('GET', `/sazon/recipes/${legacy._id}?date=2026-12-20`, { token: ana })).status, 404);
+
+  const out = await require('../src/services/myRecipeService').promoteCoachPersonalRecipes();
+  assert.equal(out.remediated, 1);
+  assert.equal((await CoachRecipe.findById(legacy._id).lean()).status, 'draft'); // kept, not deleted
+  assert.ok((await call('GET', '/my-recipes', { token: admin })).data
+    .some((r) => r.name === 'Legacy Admin Global' && r.global === false));
+  assert.equal((await call('POST', `/sazon/coach/recipes/${legacy._id}/publish`,
+    { token: admin, body: { published: true } })).status, 400);
+
+  // Intentional panel menu work by the admin is recorded as Diana's.
+  const panel = await call('POST', '/sazon/coach/recipes', { token: admin, body: {
+    name: 'Admin Panel Dish', category: 'breakfast',
+    ingredients: [{ foodId: 'cg-yogurt', amount: 200, tag: 'protein' }] } });
+  assert.equal(panel.status, 201, panel.text);
+  assert.equal(String((await CoachRecipe.findById(panel.data.id).lean()).coachId), String(coachId));
+  names = (await menu('breakfasts', 'breakfast-1')).recipes.map((r) => r.name);
+  assert.equal(names[0], 'Admin Panel Dish');
+  const viaMcp = await require('../src/mcp/recipes').addRecipe(adminUser._id, { recipe: {
+    name: 'Admin MCP Snack', category: 'snack',
+    ingredients: [{ name: 'Greek Yogurt 0%', amount: 180, tag: 'protein' }] } });
+  assert.equal(viaMcp.published, true, JSON.stringify(viaMcp).slice(0, 500));
+  assert.equal(String((await CoachRecipe.findOne({ name: 'Admin MCP Snack' }).lean()).coachId), String(coachId));
 });

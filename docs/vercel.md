@@ -84,7 +84,8 @@ Required:
   (recommended even though a Vercel fallback exists)
 - `CORS_ORIGIN` — same origin; same-origin browser calls do not need CORS,
   but set it so the allowlist is explicit
-- `COACH_EMAILS`
+- `COACH_EMAILS`, and `MENU_COACH_EMAIL` — the one menu-owning coach;
+  coach access alone never publishes personal recipes
 - `PAYWALL_ENABLED=true` — required for real use, and the ONLY paywall
   switch: the frontend reads it from `GET /billing/config`, so there is no
   Vite flag. Unset/false means registration skips payment entirely (only
