@@ -72,6 +72,10 @@ export interface ScaledIngredient {
   tag: IngredientTag;
   macros: Macros;
   servingNote?: string | null;
+  /** Day snapshots only: the snapshot's own saved nutrition can reprice
+   * this amount, so the portion editor may offer steppers for it. Absent
+   * (menu browsing) or false = shown as written, never editable. */
+  adjustable?: boolean;
 }
 
 export interface ScaledRecipe {
@@ -132,6 +136,13 @@ export interface SlotSelection {
    *  'manual' (or absent, e.g. logged) when the client chose it — planning
    *  and shuffling never touch those. */
   source?: 'plan' | 'manual';
+  /** Planned vs eaten (Jake, 2026-12-17): a picked recipe is 'planned'
+   * until the client marks it eaten; logged food is 'eaten' by definition.
+   * Eaten and hand-portioned (portionsManual) meals are frozen — the rest
+   * of the day re-solves around them, they never re-scale. */
+  state?: 'planned' | 'eaten';
+  portionsManual?: boolean;
+  eatenAt?: string | null;
   scaling?: ScalingKind | null; alcohol?: boolean; tags?: string[];
   unquantifiedIngredients?: string[];
   description?: string; prepTimeMinutes?: number; cookTimeMinutes?: number;
@@ -167,6 +178,8 @@ export interface DaySlot {
   label: string;
   weight: number;
   status: 'empty' | 'recipe' | 'logged';
+  /** 'planned' | 'eaten' once the slot is filled; null while empty. */
+  state?: 'planned' | 'eaten' | null;
   budget: Macros | null;
   selection: SlotSelection | null;
   /** Empty slots only, and only once the day has actuals. Never on a blank day. */
@@ -455,6 +468,45 @@ export const sazonService = {
     return unwrap(
       await apiClient.delete<SazonToday>(`/sazon/today/slots/${encodeURIComponent(slotId)}${qs({ date })}`),
       'Could not clear that meal',
+    );
+  },
+
+  /**
+   * Planned vs eaten — every call returns the full updated day, so the
+   * screen swaps it into state in place (never a navigation away).
+   * setSlotPortions freezes the meal at the client's amounts;
+   * useBasePortions restores Diana's written amounts exactly;
+   * resetSlotPortions hands a still-planned meal back to auto-portioning;
+   * markSlotEaten freezes the meal at the amounts showing.
+   */
+  async setSlotPortions(
+    slotId: string, date: string,
+    portions: Array<{ foodId: string; amount: number; index?: number }>,
+  ): Promise<SazonToday> {
+    return unwrap(
+      await apiClient.put<SazonToday>(`/sazon/today/slots/${encodeURIComponent(slotId)}/portions`, { date, portions }),
+      'Could not save those portions',
+    );
+  },
+
+  async useBasePortions(slotId: string, date: string): Promise<SazonToday> {
+    return unwrap(
+      await apiClient.post<SazonToday>(`/sazon/today/slots/${encodeURIComponent(slotId)}/portions/base`, { date }),
+      'Could not restore the base amounts',
+    );
+  },
+
+  async resetSlotPortions(slotId: string, date: string): Promise<SazonToday> {
+    return unwrap(
+      await apiClient.post<SazonToday>(`/sazon/today/slots/${encodeURIComponent(slotId)}/portions/auto`, { date }),
+      'Could not reset to auto portions',
+    );
+  },
+
+  async markSlotEaten(slotId: string, date: string): Promise<SazonToday> {
+    return unwrap(
+      await apiClient.post<SazonToday>(`/sazon/today/slots/${encodeURIComponent(slotId)}/eaten`, { date }),
+      'Could not mark that meal as eaten',
     );
   },
 

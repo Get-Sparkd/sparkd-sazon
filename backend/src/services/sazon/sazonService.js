@@ -287,7 +287,16 @@ async function loadDay(userId, tenantId, date, setup) {
       name: sel.name,
       photoUrl: (currentUrl && currentUrl.startsWith('/menu-photos/') ? currentUrl : sel.photoUrl) || null,
       macros: sel.macros,
-      ingredients: sel.ingredients || [],
+      // Planned vs eaten rides along so the engine, the joint solve and
+      // the client all read the same state. adjustable is per ingredient:
+      // the portion editor only offers steppers where the snapshot's own
+      // saved nutrition can reprice the amount (engine.ingredientAdjustable).
+      state: sel.state === 'eaten' ? 'eaten' : 'planned',
+      portionsManual: Boolean(sel.portionsManual),
+      eatenAt: sel.eatenAt || null,
+      ingredients: (sel.ingredients || []).map((ing) => ({
+        ...ing, adjustable: engine.ingredientAdjustable(ing),
+      })),
       instructions: sel.instructions || [],
       description: sel.description || '',
       prepTimeMinutes: sel.prepTimeMinutes || 0,
@@ -482,6 +491,9 @@ function budgetForSlot(setup, selections, loggedMeals, slotId) {
  * remove, off-menu log/edit/delete (slotted, unassigned, or plain logger),
  * or a setup change. Rule (documented, deterministic):
  *  - Logged food never moves; unassigned food always deducts.
+ *  - A frozen selection (marked eaten, or portions set by hand) never
+ *    moves either: it leaves the solve pool as a fixed actual and the
+ *    still-planned recipes re-solve around it (jointScaleDay).
  *  - EVERY flexible selected recipe re-solves JOINTLY against the day
  *    (jointScaleDay), not just the ones after the changed slot: the old
  *    eating-order walk dumped the whole residual into the last snack and
@@ -719,7 +731,8 @@ function jointScaledRecipes(items, foodMap) {
 
 /**
  * The day's joint solve, DB-free so the service and the audit measurement
- * run the identical math. Logged/unassigned food is fixed; what remains is
+ * run the identical math. Logged/unassigned food is fixed, and so is any
+ * FROZEN recipe selection (marked eaten, or portions set by hand); what remains is
  * split by weight over recipe + empty slots (empty slots keep their
  * reserve outside the pool), and EVERY flexible selected recipe is solved
  * against the selected pool at once — no eating-order walk, no last snack
@@ -727,14 +740,25 @@ function jointScaledRecipes(items, foodMap) {
  * first. recipeBySlot: Map slotId -> published recipe, or null to keep a
  * snapshot as a constant.
  */
+/** Frozen = eaten or hand-portioned (Jake, 2026-12-17): what she actually
+ * ate — or set herself — never re-scales. Planned meals re-solve around it. */
+const isFrozenSelection = (slot) =>
+  slot.selection?.state === 'eaten' || slot.selection?.portionsManual === true;
+
 function jointScaleDay({ targets, day, recipeBySlot, foodMap }) {
-  const flexible = day.slots.filter((x) => x.status === 'empty' || x.status === 'recipe');
+  const frozen = day.slots.filter((x) => x.status === 'recipe' && isFrozenSelection(x));
+  const flexible = day.slots.filter((x) =>
+    x.status === 'empty' || (x.status === 'recipe' && !isFrozenSelection(x)));
+  // Frozen recipe selections count as fixed actuals, exactly like logged
+  // food: their macros leave the pool before anything flexible is solved.
   const fixed = engine.addMacros(
-    engine.sumMacros(day.slots.filter((x) => x.status === 'logged').map((x) => x.selection.macros)),
+    engine.addMacros(
+      engine.sumMacros(day.slots.filter((x) => x.status === 'logged').map((x) => x.selection.macros)),
+      engine.sumMacros(frozen.map((x) => x.selection.macros))),
     day.unassigned);
   const budgets = engine.distributeBudgets(engine.subMacros(targets, fixed), flexible);
   const open = flexible.filter((x) => x.status === 'empty').length;
-  const items = day.slots.filter((x) => x.status === 'recipe').map((slot) => ({
+  const items = day.slots.filter((x) => x.status === 'recipe' && !isFrozenSelection(x)).map((slot) => ({
     key: slot.id,
     recipe: recipeBySlot.get(slot.id) || null,
     fixedMacros: recipeBySlot.get(slot.id) ? undefined : slot.selection.macros,
@@ -756,6 +780,9 @@ function snapshotSelection(slotId, recipe, scaled, source) {
     unquantifiedIngredients: scaled.unquantifiedIngredients,
     budget: scaled.budget, fit: scaled.fit, caution: scaled.caution || null,
     source: source === 'plan' ? 'plan' : 'manual',
+    // A fresh pick is planned and auto-portioned until the client says
+    // otherwise (hand-set portions or Mark as eaten freeze it).
+    state: 'planned', portionsManual: false, eatenAt: null,
   };
 }
 
@@ -958,6 +985,12 @@ async function selectRecipe(userId, tenantId, slotId, { date: dateInput, recipeI
 
   const plan = (await SazonDayPlan.findOne({ userId, tenantId, date }))
     || new SazonDayPlan({ userId, tenantId, date, selections: [], setupSnapshot: snapshotOf(setup) });
+  // Eaten is locked: a recipe she already ate cannot be swapped out from
+  // under the day. Removing it (clearSlot) stays possible — that is her
+  // correcting the record, not the app rewriting what she ate.
+  if (plan.selections.find((x) => x.slotId === slotId)?.state === 'eaten') {
+    throw httpError(400, 'That meal is marked as eaten, so it cannot be swapped. Remove it first if it needs correcting.');
+  }
   if (!plan.setupSnapshot) plan.setupSnapshot = snapshotOf(setup);
   else if (date >= utcToday() && currentSetup.configured) plan.setupSnapshot = snapshotOf(currentSetup);
   plan.selections = [
@@ -998,6 +1031,143 @@ async function clearSlot(userId, tenantId, slotId, dateInput) {
     { userId, tenantId, _id: { $in: loggedMeals.filter((m) => m.slotId === slotId).map((m) => m.mealId) } },
     { $set: { sazonSlotId: 'unassigned' } }
   );
+  await reflowDay(userId, tenantId, date, slotId);
+  return getToday(userId, tenantId, date);
+}
+
+// ── Planned vs eaten: hand-set portions, base amounts, mark as eaten ───────
+//
+// Jake, 2026-12-17: what she already ate must never be auto-scaled, only
+// what is still planned re-solves around it, and everything must be
+// editable. These writes are the client-facing half of that: hand-set
+// portions and "Use base amounts" freeze a meal at the amounts she chose;
+// "Mark as eaten" freezes it at the amounts showing; "Reset to auto
+// portion" hands a still-planned meal back to the solver.
+
+/** The plan doc + the selection entry for one slot, or a plain-words 400. */
+async function slotSelectionDoc(userId, tenantId, date, slotId) {
+  const plan = await SazonDayPlan.findOne({ userId, tenantId, date });
+  const entry = plan?.selections.find((x) => x.slotId === slotId);
+  if (!plan || !entry) throw httpError(400, 'No meal is chosen for that slot yet');
+  return { plan, entry };
+}
+
+/** The snapshot-refresh rule selectRecipe uses: a write to today/future
+ * keeps the plan's setup snapshot at the current setup; a past day's write
+ * leaves its snapshot alone (the day still computes from it). */
+function touchPlanSnapshot(plan, date, setup, currentSetup) {
+  if (!plan.setupSnapshot) plan.setupSnapshot = snapshotOf(setup);
+  else if (date >= utcToday() && currentSetup.configured) plan.setupSnapshot = snapshotOf(currentSetup);
+}
+
+async function requireDaySetup(userId, tenantId, date) {
+  const loaded = await loadDay(userId, tenantId, date, await getSetup(userId, tenantId));
+  if (!loaded.setup.configured) {
+    throw httpError(400, 'Sazon setup required: enter daily targets and meal counts first');
+  }
+  return loaded;
+}
+
+/**
+ * Shared write behind setSlotPortions / useBasePortions: reprice the
+ * snapshot from hand-set amounts, mark the portions manual (frozen), save,
+ * then reflow so the still-planned meals re-solve around this one.
+ * amounts is parallel to the snapshot's ingredients (null = keep).
+ */
+async function applyHandPortions(userId, tenantId, slotId, date, amounts, { exact = false } = {}) {
+  const { setup, currentSetup } = await requireDaySetup(userId, tenantId, date);
+  const { plan, entry } = await slotSelectionDoc(userId, tenantId, date, slotId);
+  let ingredients;
+  try {
+    ingredients = engine.repriceIngredients(
+      (entry.ingredients || []).map((i) => ({ ...i })), amounts, { exact });
+  } catch (err) { throw httpError(400, err.message); }
+  entry.ingredients = ingredients;
+  entry.macros = engine.roundMacros(engine.sumMacros(ingredients.map((i) => i.macros)));
+  if (entry.budget) entry.fit = engine.fitFor(entry.macros, entry.budget);
+  entry.portionsManual = true;
+  touchPlanSnapshot(plan, date, setup, currentSetup);
+  plan.markModified('selections'); // fit/ingredients are Mixed: say so
+  await plan.save();
+  await reflowDay(userId, tenantId, date, slotId);
+  return getToday(userId, tenantId, date);
+}
+
+/**
+ * Hand-set portions for one chosen meal. Body portions:
+ * [{foodId, amount, index?}] — an entry matches a snapshot ingredient by
+ * index+foodId when an index is given, else by foodId; only the listed
+ * ingredients change. Macros reprice in code from the snapshot's own
+ * per-amount nutrition — never estimated.
+ */
+async function setSlotPortions(userId, tenantId, slotId, { date: dateInput, portions } = {}) {
+  const date = validDate(dateInput);
+  if (!Array.isArray(portions) || !portions.length) {
+    throw httpError(400, 'portions must be a non-empty list of {foodId, amount}');
+  }
+  await requireDaySetup(userId, tenantId, date);
+  const { entry } = await slotSelectionDoc(userId, tenantId, date, slotId);
+  const ingredients = entry.ingredients || [];
+  const amounts = ingredients.map(() => null);
+  const used = new Set();
+  for (const p of portions) {
+    if (!p?.foodId || !Number.isFinite(Number(p.amount)) || Number(p.amount) <= 0) {
+      throw httpError(400, 'Each portion needs a foodId and a positive amount');
+    }
+    let idx = -1;
+    if (Number.isInteger(p.index) && ingredients[p.index]?.foodId === p.foodId && !used.has(p.index)) {
+      idx = p.index;
+    } else {
+      idx = ingredients.findIndex((ing, i) => ing.foodId === p.foodId && !used.has(i));
+    }
+    if (idx < 0) throw httpError(400, `"${p.foodId}" is not an ingredient of this meal`);
+    used.add(idx);
+    amounts[idx] = Number(p.amount);
+  }
+  return applyHandPortions(userId, tenantId, slotId, date, amounts);
+}
+
+/** One tap back to Diana's written amounts, exactly (Diana's case: the
+ * app had scaled beef 80 g to 100 g; the base amounts were what she ate). */
+async function useBasePortions(userId, tenantId, slotId, { date: dateInput } = {}) {
+  const date = validDate(dateInput);
+  await requireDaySetup(userId, tenantId, date);
+  const { entry } = await slotSelectionDoc(userId, tenantId, date, slotId);
+  const amounts = (entry.ingredients || []).map((ing) => Number(ing.baseAmount));
+  return applyHandPortions(userId, tenantId, slotId, date, amounts, { exact: true });
+}
+
+/** Hand a still-planned meal back to the solver. An eaten meal's portions
+ * stay as eaten — resetting them would rewrite what she already had. */
+async function resetSlotPortions(userId, tenantId, slotId, { date: dateInput } = {}) {
+  const date = validDate(dateInput);
+  const { setup, currentSetup } = await requireDaySetup(userId, tenantId, date);
+  const { plan, entry } = await slotSelectionDoc(userId, tenantId, date, slotId);
+  if (entry.state === 'eaten') {
+    throw httpError(400, 'That meal is marked as eaten, so its portions stay as eaten.');
+  }
+  entry.portionsManual = false;
+  touchPlanSnapshot(plan, date, setup, currentSetup);
+  plan.markModified('selections');
+  await plan.save();
+  await reflowDay(userId, tenantId, date, slotId);
+  return getToday(userId, tenantId, date);
+}
+
+/** Freeze a planned meal at the amounts showing. Idempotent: marking an
+ * already-eaten meal eaten again just returns the day. */
+async function markSlotEaten(userId, tenantId, slotId, { date: dateInput } = {}) {
+  const date = validDate(dateInput);
+  const { setup, currentSetup } = await requireDaySetup(userId, tenantId, date);
+  const { plan, entry } = await slotSelectionDoc(userId, tenantId, date, slotId);
+  if (entry.state === 'eaten') return getToday(userId, tenantId, date);
+  entry.state = 'eaten';
+  entry.eatenAt = new Date();
+  touchPlanSnapshot(plan, date, setup, currentSetup);
+  plan.markModified('selections');
+  await plan.save();
+  // Freezing this meal changes the pool: the still-planned meals re-solve
+  // around what she actually ate.
   await reflowDay(userId, tenantId, date, slotId);
   return getToday(userId, tenantId, date);
 }
@@ -1224,9 +1394,12 @@ async function planDay(userId, tenantId, { date: dateInput, nonce, previousPlan,
   // Shuffle re-plans ONLY auto-applied meals: manual dishes are never
   // replaced and logged food never moves (manual portions still re-solve
   // jointly with the new day). Current auto dishes become the exclusions.
+  // A FROZEN auto dish (marked eaten, or portions set by hand) is never
+  // shuffled away either — frozen beats auto.
   const selections = { ...loaded.selections };
   const previousAuto = shuffle
-    ? Object.entries(selections).filter(([, v]) => v.source === 'plan')
+    ? Object.entries(selections)
+      .filter(([, v]) => v.source === 'plan' && v.state !== 'eaten' && !v.portionsManual)
       .map(([slotId, v]) => ({ slotId, recipeId: String(v.recipeId) }))
     : [];
   for (const { slotId } of previousAuto) delete selections[slotId];
@@ -1388,6 +1561,10 @@ module.exports = {
   planDay,
   applyPlan,
   clearSlot,
+  setSlotPortions,
+  useBasePortions,
+  resetSlotPortions,
+  markSlotEaten,
   reflowDay,
   searchCoachFoods,
   listCoachRecipes,

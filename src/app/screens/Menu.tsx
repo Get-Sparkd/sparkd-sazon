@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Check, Clock, Info, Loader2, PenLine, Plus } from 'lucide-react';
+import { ArrowLeft, Check, Clock, Info, Loader2, Minus, PenLine, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/button';
 import { MyRecipesMenu } from '../components/MyRecipesMenu';
+import { AmountInput } from '../components/log-food/StagedMeal';
 import {
-  BestFitBadge, BrandMark, CARD, CoachAvatar, EmptyCard, ErrorState, GUIDANCE_TONE, LoadingState, MEAL_OFF, MENU_TABS, MacroLine, MacroNumbers, MacroTiles, ScalingNote, rememberDayBefore,
+  BestFitBadge, BrandMark, CARD, CoachAvatar, EmptyCard, ErrorState, GUIDANCE_TONE, LoadingState, MEAL_OFF, MENU_TABS, MacroLine, MacroNumbers, MacroTiles, ScalingNote, SlotStatePill, rememberDayBefore,
   RecipePhoto, SLOT_LABELS, displayedDelta, fitLabel, fmtAmount, fmtQty, isAlcohol, offText, r0, slotTypesForCategory, tabForSlotType,
 } from '../components/sazon';
 import {
   localDateString, sazonService,
-  type DaySlot, type MenuTab, type ScaledRecipe, type SazonGuidance, type SazonMenu, type SazonToday,
+  type DaySlot, type Macros, type MenuTab, type ScaledIngredient, type ScaledRecipe, type SazonGuidance, type SazonMenu, type SazonToday,
 } from '../services/sazonService';
 import { captureAnchor, restoreAnchor, type ScrollAnchor } from '../lib/keepInPlace';
 
@@ -386,6 +387,19 @@ export function Menu() {
   );
 }
 
+/** Stepper increments for hand-set portions — the same practical amounts
+ * the server's engine snaps to (whole counts, half counts, grams in 5/1/0.1
+ * steps), so what she taps here is what the save will keep. */
+const WHOLE_COUNT_UNITS = new Set(['egg', 'eggs', 'tortilla', 'tortillas', 'disco', 'discos', 'bun', 'buns', 'wedge', 'wedges']);
+const CONTINUOUS_UNITS = new Set(['g', 'gram', 'grams', 'ml', 'kg', 'l', 'oz', 'lb', 'lbs', 'cup', 'cups', 'tbsp', 'tsp', 'stick', '']);
+function portionStep(ing: ScaledIngredient, amount: number): number {
+  const unit = (ing.unit || '').toLowerCase().trim();
+  if (CONTINUOUS_UNITS.has(unit)) return amount >= 100 ? 5 : amount >= 10 ? 1 : 0.1;
+  if (WHOLE_COUNT_UNITS.has(unit)) return 1;
+  return 0.5;
+}
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 export function RecipeDetail() {
   const { recipeId = '' } = useParams();
   const navigate = useNavigate();
@@ -402,6 +416,11 @@ export function RecipeDetail() {
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [snapshot, setSnapshot] = useState(false);
+  // Hand-set portions (snapshot mode): local amounts per ingredient, saved
+  // explicitly; the preview below reprices from each ingredient's own
+  // saved rate, exactly like the server will.
+  const [amounts, setAmounts] = useState<number[]>([]);
+  const [portionBusy, setPortionBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null); setSnapshot(false);
@@ -428,6 +447,7 @@ export function RecipeDetail() {
         setDayBefore(today);
         setSlot(held);
         setSnapshot(true);
+        setAmounts((sel.ingredients ?? []).map((i) => i.amount));
         return;
       }
       const r = await sazonService.getRecipe(recipeId, date, slotId);
@@ -459,6 +479,63 @@ export function RecipeDetail() {
   }, [recipeId, date, slotId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /** A portion/eaten write returns the whole day: rebuild this screen's
+   * snapshot from it, in place — she never leaves the meal. */
+  const applyDay = (next: SazonToday) => {
+    const held = slotId ? next.slots.find((s) => s.id === slotId) : undefined;
+    if (held?.status === 'recipe' && held.selection?.recipeId === recipeId) {
+      const sel = held.selection;
+      setRecipe({
+        id: recipeId, name: sel.name, description: sel.description ?? '', category: held.type,
+        photoUrl: sel.photoUrl, prepTimeMinutes: sel.prepTimeMinutes ?? 0,
+        cookTimeMinutes: sel.cookTimeMinutes ?? 0, servingDefinition: sel.servingDefinition,
+        instructions: sel.instructions ?? [], budget: null, macros: sel.macros,
+        fit: null, isBestFit: false, ingredients: sel.ingredients ?? [],
+        scaling: sel.scaling, alcohol: sel.alcohol, tags: sel.tags,
+        unquantifiedIngredients: sel.unquantifiedIngredients,
+      });
+      setAmounts((sel.ingredients ?? []).map((i) => i.amount));
+      setSlot(held);
+      setSnapshot(true);
+    }
+    setDayBefore(next);
+  };
+
+  const portionAction = async (fn: () => Promise<SazonToday>, failMessage: string) => {
+    if (!slotId) return;
+    setPortionBusy(true);
+    try { applyDay(await fn()); }
+    catch (err) { toast.error(err instanceof Error ? err.message : failMessage); }
+    finally { setPortionBusy(false); }
+  };
+
+  const dirtyPortions = snapshot && recipe
+    ? recipe.ingredients
+      .map((ing, i) => ({ ing, i }))
+      .filter(({ ing, i }) => amounts[i] !== undefined && round2(amounts[i]) !== round2(ing.amount))
+    : [];
+
+  const savePortions = () => portionAction(
+    () => sazonService.setSlotPortions(slotId as string, date,
+      dirtyPortions.map(({ ing, i }) => ({ index: i, foodId: ing.foodId, amount: amounts[i] }))),
+    'Could not save those portions');
+
+  // Live preview while she steps amounts: each ingredient repriced from
+  // its own saved rate (its macros at its saved amount) — the same math
+  // the server runs on save, so the tiles never promise what won't land.
+  const previewMacros: Macros | null = snapshot && recipe
+    ? recipe.ingredients.reduce<Macros>((acc, ing, i) => {
+      const local = amounts[i] ?? ing.amount;
+      const f = ing.adjustable !== false && ing.amount > 0 ? local / ing.amount : 1;
+      return {
+        calories: acc.calories + ing.macros.calories * f,
+        protein: acc.protein + ing.macros.protein * f,
+        carbs: acc.carbs + ing.macros.carbs * f,
+        fat: acc.fat + ing.macros.fat * f,
+      };
+    }, { calories: 0, protein: 0, carbs: 0, fat: 0 })
+    : null;
 
   const add = async () => {
     if (!recipe || !slotId) return;
@@ -540,13 +617,25 @@ export function RecipeDetail() {
                       ? `Portion counted in your day${slot ? ` · ${slot.label}` : ''}`
                       : typical ? 'Typical portion' : `Your portion${slot ? ` for ${slot.label.toLowerCase()}` : ''}`}
                   </p>
-                  <MacroTiles macros={recipe.macros} targets={recipe.budget} />
+                  <MacroTiles macros={previewMacros ?? recipe.macros} targets={recipe.budget} />
                   {!recipe.caution && <ScalingNote recipe={recipe} className="mt-2.5" />}
                   {snapshot && (
                     <p className="text-[12.5px] text-[var(--sazon-muted)] leading-snug mt-2.5">
                       This is the portion saved on your day — it stays as chosen even if
                       Diana later edits or unpublishes the recipe.
                     </p>
+                  )}
+                  {snapshot && slot && (
+                    <div className="flex items-center gap-2 mt-2.5">
+                      <SlotStatePill slot={slot} />
+                      <span className="text-[12.5px] text-[var(--sazon-muted)] leading-snug">
+                        {slot.state === 'eaten'
+                          ? 'Eaten — these portions are locked in; the rest of your day plans around them.'
+                          : slot.selection?.portionsManual
+                            ? 'Your portions — locked in; the rest of your day plans around them.'
+                            : 'Planned — portions adjust as your day changes, until you set them or mark it eaten.'}
+                      </span>
+                    </div>
                   )}
                   {!snapshot && typical && (
                     <p className="text-[12.5px] text-[var(--sazon-muted)] leading-snug mt-2.5">
@@ -586,21 +675,79 @@ export function RecipeDetail() {
             <section className={`${CARD} p-6`}>
               <h2 className="sazon-display text-[23px] text-[var(--sazon-espresso)]">{snapshot ? 'Ingredients in your portion' : recipe.scaling === 'fixed' ? 'Ingredients' : 'Ingredients, adjusted for you'}</h2>
               <div className="mt-3 divide-y divide-[var(--sazon-border-soft)]">
-                {recipe.ingredients.map((ing, i) => (
-                  <div key={`${ing.foodId}-${i}`} className="py-3 flex items-baseline gap-3">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[15px] font-bold text-[var(--sazon-espresso)]">{ing.name}</p>
-                      {ing.servingNote && <p className="text-xs text-[var(--sazon-faint)]">{ing.servingNote}</p>}
-                    </div>
-                    <span className="text-[15px] font-black text-[var(--sazon-burgundy)] whitespace-nowrap">
-                      {fmtQty(ing.amount, ing.unit)}
-                      {fmtAmount(ing.baseAmount) !== fmtAmount(ing.amount) && (
-                        <span className="block text-[11px] font-semibold text-[var(--sazon-faint)] text-right">base {fmtQty(ing.baseAmount, ing.unit)}</span>
+                {recipe.ingredients.map((ing, i) => {
+                  const local = amounts[i] ?? ing.amount;
+                  // Snapshot portions are hers to set — except an
+                  // ingredient whose snapshot carries no nutrition to
+                  // reprice from, which stays as written.
+                  const editable = snapshot && ing.adjustable !== false;
+                  const stepBy = (dir: 1 | -1) => {
+                    const step = portionStep(ing, local);
+                    const next = Math.max(step, round2(Math.round((local + dir * step) / step) * step));
+                    setAmounts((a) => a.map((v, j) => (j === i ? next : v)));
+                  };
+                  return (
+                    <div key={`${ing.foodId}-${i}`} className="py-3 flex items-center gap-3">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[15px] font-bold text-[var(--sazon-espresso)]">{ing.name}</p>
+                        {ing.servingNote && <p className="text-xs text-[var(--sazon-faint)]">{ing.servingNote}</p>}
+                        {fmtAmount(ing.baseAmount) !== fmtAmount(local) && (
+                          <p className="text-[11px] font-semibold text-[var(--sazon-faint)]">base {fmtQty(ing.baseAmount, ing.unit)}</p>
+                        )}
+                      </div>
+                      {editable ? (
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <button type="button" aria-label={`Less ${ing.name}`} disabled={portionBusy} onClick={() => stepBy(-1)}
+                            className="w-8 h-8 rounded-full bg-white border border-[var(--sazon-border)] flex items-center justify-center">
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <AmountInput value={local} label={`${ing.name} amount`}
+                            onCommit={(n) => { if (n > 0) setAmounts((a) => a.map((v, j) => (j === i ? n : v))); }}
+                            className="w-[68px] h-10 px-1 text-center text-[15px] font-extrabold tabular-nums bg-[var(--sazon-surface)] border-[var(--sazon-border-soft)] rounded-[12px]" />
+                          <span className="text-[13px] font-bold text-[var(--sazon-muted)]">{ing.unit}</span>
+                          <button type="button" aria-label={`More ${ing.name}`} disabled={portionBusy} onClick={() => stepBy(1)}
+                            className="w-8 h-8 rounded-full bg-white border border-[var(--sazon-border)] flex items-center justify-center">
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[15px] font-black text-[var(--sazon-burgundy)] whitespace-nowrap">
+                          {fmtQty(ing.amount, ing.unit)}
+                        </span>
                       )}
-                    </span>
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
+              {snapshot && slot?.selection && (
+                <div className="mt-5 space-y-2.5">
+                  {dirtyPortions.length > 0 && (
+                    <Button variant="exotic" className="w-full" size="lg" disabled={portionBusy} onClick={() => void savePortions()}>
+                      {portionBusy ? 'Saving…' : 'Save portions'}
+                    </Button>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {recipe.ingredients.some((ing, i) => round2(amounts[i] ?? ing.amount) !== round2(ing.baseAmount)) && (
+                      <Button variant="outline" disabled={portionBusy}
+                        onClick={() => void portionAction(() => sazonService.useBasePortions(slotId as string, date), 'Could not restore the base amounts')}>
+                        Use base amounts
+                      </Button>
+                    )}
+                    {slot.selection.portionsManual && slot.state !== 'eaten' && (
+                      <Button variant="outline" disabled={portionBusy}
+                        onClick={() => void portionAction(() => sazonService.resetSlotPortions(slotId as string, date), 'Could not reset to auto portions')}>
+                        Reset to auto portion
+                      </Button>
+                    )}
+                  </div>
+                  {slot.state === 'planned' && (
+                    <Button variant="exotic" className="w-full" size="lg" disabled={portionBusy}
+                      onClick={() => void portionAction(() => sazonService.markSlotEaten(slotId as string, date), 'Could not mark that meal as eaten')}>
+                      <Check className="w-4 h-4" /> Mark as eaten
+                    </Button>
+                  )}
+                </div>
+              )}
               {recipe.unquantifiedIngredients && recipe.unquantifiedIngredients.length > 0 && (
                 <p className="mt-3 text-[13px] text-[var(--sazon-muted)] leading-relaxed">
                   <span className="font-bold text-[var(--sazon-espresso)]">Also, as written: </span>
@@ -640,10 +787,12 @@ export function RecipeDetail() {
           <div className="max-w-sm md:max-w-[640px] mx-auto">
             {alreadyChosen && slot ? (
               <div className="flex gap-2">
-                <Button variant="exotic" className="flex-1" size="lg"
-                  onClick={() => navigate(`/menu?tab=${tabForSlotType(slot.type)}&slotId=${encodeURIComponent(slot.id)}&date=${date}`)}>
-                  Swap meal
-                </Button>
+                {!(snapshot && slot.state === 'eaten') && (
+                  <Button variant="exotic" className="flex-1" size="lg"
+                    onClick={() => navigate(`/menu?tab=${tabForSlotType(slot.type)}&slotId=${encodeURIComponent(slot.id)}&date=${date}`)}>
+                    Swap meal
+                  </Button>
+                )}
                 <Button variant="outline" className="flex-1" size="lg" disabled={adding} onClick={() => void remove()}>
                   {adding ? 'Removing…' : 'Remove meal'}
                 </Button>

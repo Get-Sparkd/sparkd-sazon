@@ -361,6 +361,27 @@ export function MacroTiles({ macros, targets }: { macros: Macros; targets?: Macr
 }
 
 /**
+ * Planned vs eaten, one pill everywhere a filled slot shows (Today, My
+ * Day, meal detail). Logged food keeps its own words — it was eaten, and
+ * it was off-menu. A picked recipe is Planned until it is marked Eaten;
+ * hand-set portions say so, because they are frozen too.
+ */
+export function SlotStatePill({ slot }: { slot: DaySlot }) {
+  if (!slot.selection) return null;
+  if (slot.status === 'logged') {
+    return <span className="rounded-full bg-[#EDF1E9] px-2.5 py-1 text-[11px] font-bold text-[#435437] flex-shrink-0">Logged · Off menu</span>;
+  }
+  if (slot.state === 'eaten' || slot.selection.state === 'eaten') {
+    return <span className="rounded-full bg-[#EDF1E9] px-2.5 py-1 text-[11px] font-bold text-[#435437] flex-shrink-0">Eaten</span>;
+  }
+  return (
+    <span className="rounded-full bg-[#F5EDDB] px-2.5 py-1 text-[11px] font-extrabold text-[var(--sazon-gold-deep)] flex-shrink-0">
+      {slot.selection.portionsManual ? 'Planned · Your portions' : 'Planned'}
+    </span>
+  );
+}
+
+/**
  * What fills a slot, in words. A recipe (or a single logged food) is its
  * name; several off-menu foods logged into one slot list every food with
  * its calories — never a "+2 more" the client has to go hunting for. The

@@ -4,7 +4,7 @@ import { ArrowRight, Check, PenLine, RefreshCw, Sparkles, X } from 'lucide-react
 import { toast } from 'sonner';
 import {
   AlsoLoggedToday, CARD, ErrorState, LoadingState, MacroLine, ProfileAvatar, RecipePhoto,
-  RemoveLoggedDialog, SelectionName, honestHeadline, materiallyOff, offText, prettyDate, r0,
+  RemoveLoggedDialog, SelectionName, SlotStatePill, honestHeadline, materiallyOff, offText, prettyDate, r0,
   rememberDayBefore, tabForSlotType,
 } from '../components/sazon';
 import { localDateString, sazonService, type DaySlot, type Macros, type SazonToday } from '../services/sazonService';
@@ -35,6 +35,12 @@ export function MyDay() {
     setBusy(s.id);
     try { rememberDayBefore(today, s.id); setToday(await sazonService.clearSlot(s.id, date)); }
     catch (e) { toast.error(e instanceof Error ? e.message : 'Could not remove that meal'); }
+    finally { setBusy(null); }
+  };
+  const markEaten = async (s: DaySlot) => {
+    setBusy(s.id);
+    try { setToday(await sazonService.markSlotEaten(s.id, date)); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Could not mark that meal as eaten'); }
     finally { setBusy(null); }
   };
   const completed = today?.slots.filter((s) => s.status !== 'empty').length ?? 0;
@@ -118,9 +124,9 @@ export function MyDay() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <h3 className="flex-1 text-[17px] font-extrabold text-[var(--sazon-espresso)]">{slot.label}</h3>
-                          <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${slot.selection ? 'bg-[#EDF1E9] text-[#435437]' : 'bg-[#F5F4F1] text-[var(--sazon-muted)]'}`}>
-                            {slot.selection ? (slot.status === 'logged' ? 'Logged · Off menu' : 'Selected') : 'Reserved'}
-                          </span>
+                          {slot.selection ? <SlotStatePill slot={slot} /> : (
+                            <span className="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold bg-[#F5F4F1] text-[var(--sazon-muted)]">Reserved</span>
+                          )}
                         </div>
                         {slot.selection && <SelectionName selection={slot.selection} />}
                         <p>{slot.selection ? <MacroLine macros={slot.selection.macros} /> : slot.budget ? <MacroLine macros={slot.budget} /> : null}</p>
@@ -129,7 +135,12 @@ export function MyDay() {
                     <div className="flex items-center gap-4">
                       {slot.selection ? (
                         <>
-                          <button onClick={() => navigate(menuHref(slot))} className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--sazon-espresso)]"><RefreshCw className="w-4 h-4" /> Swap</button>
+                          {!(slot.status === 'recipe' && slot.state === 'eaten') && (
+                            <button onClick={() => navigate(menuHref(slot))} className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--sazon-espresso)]"><RefreshCw className="w-4 h-4" /> Swap</button>
+                          )}
+                          {slot.status === 'recipe' && slot.state === 'planned' && (
+                            <button disabled={busy === slot.id} onClick={() => void markEaten(slot)} className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--sazon-burgundy)]"><Check className="w-4 h-4" /> Mark as eaten</button>
+                          )}
                           <button disabled={busy === slot.id} onClick={() => (slot.status === 'logged' ? setRemovingLogged(slot) : void clear(slot))} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--sazon-muted)]"><X className="w-4 h-4" /> Remove</button>
                           {slot.status !== 'logged' && slot.selection.recipeId && (
                             <Link to={`/menu/${encodeURIComponent(slot.selection.recipeId)}?slotId=${encodeURIComponent(slot.id)}&date=${date}`} className="ml-auto text-sm font-bold text-[var(--sazon-burgundy)]">Your portion</Link>
