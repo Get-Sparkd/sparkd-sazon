@@ -37,6 +37,7 @@ const GetSparkdFood = require('../models/GetSparkdFood');
 const IngredientCatalog = require('../models/IngredientCatalog');
 const ingredientsSvc = require('../services/sazon/ingredients');
 const { ToolError, notFound, invalid, toToolError } = require('./errors');
+const { nutritionWarning } = require('../utils/nutritionValidation');
 
 const COACH_SOURCE = 'coach';
 const LABEL_FIELDS = ['calories', 'protein', 'carbs', 'fat'];
@@ -163,7 +164,14 @@ function labelWarnings(f) {
       { field: 'calories', calories, expectedCalories: Math.round(expected) }
     );
   }
-  if (diff > Math.max(20, expected * 0.25)) {
+  // Shared calorie-vs-macro check (utils/nutritionValidation): warn when
+  // the gap is beyond label-rounding tolerance. The label is kept as
+  // given — fiber, sugar alcohols and rounding legitimately move the
+  // math, especially on low-carb products.
+  const sharedWarning = nutritionWarning(f);
+  if (sharedWarning) {
+    warnings.push(sharedWarning);
+  } else if (diff > Math.max(20, expected * 0.25)) {
     warnings.push(`Label calories (${calories}) differ from the macros (about ${Math.round(expected)} kcal by 4/4/9`
       + `${fiber ? ', fiber-adjusted' : ''}). Fiber, sugar alcohols and label rounding often explain this, `
       + 'especially on low-carb products, so the label was kept as given — worth a glance if this food has none of those.');

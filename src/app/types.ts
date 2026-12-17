@@ -18,6 +18,9 @@ export interface FoodItem {
   servingSize: number;
   servingUnit: string;
   emoji?: string;
+  /** Set by the barcode endpoint when the values contradict themselves
+   *  (calories vs macros) — the user corrects from the package label. */
+  nutritionWarning?: string;
 }
 
 export interface Meal {

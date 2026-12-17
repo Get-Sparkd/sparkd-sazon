@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCheck, Loader2, RotateCcw, ScanLine, ShoppingBag, X } from 'lucide-react';
+import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ScanLine, ShoppingBag, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { FoodItem } from '../../types';
 import { getFoodByBarcode } from '../../services/foodService';
@@ -18,6 +18,10 @@ export function BarcodeScanner({ onClose, onFood }: {
   const [scanError, setScanError] = useState<string | null>(null);
   const [scannedFood, setScannedFood] = useState<FoodItem | null>(null);
   const [scanLookingUp, setScanLookingUp] = useState(false);
+  // When a scan result contradicts itself (calories vs macros), the user
+  // corrects the numbers from the package label before anything is
+  // logged — the label in her hand wins over any database.
+  const [labelEdit, setLabelEdit] = useState<{ calories: string; protein: string; carbs: string; fat: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const scanCtrlRef = useRef<{ stop: () => void } | null>(null);
 
@@ -31,6 +35,7 @@ export function BarcodeScanner({ onClose, onFood }: {
     if (!videoRef.current) return;
     setScanError(null);
     setScannedFood(null);
+    setLabelEdit(null);
     setScanActive(true);
 
     const videoEl = videoRef.current;
@@ -49,6 +54,12 @@ export function BarcodeScanner({ onClose, onFood }: {
       try {
         const food = await getFoodByBarcode(normalisedCode);
         setScannedFood(food);
+        setLabelEdit(food.nutritionWarning ? {
+          calories: String(food.calories),
+          protein: String(food.protein),
+          carbs: String(food.carbs),
+          fat: String(food.fat),
+        } : null);
       } catch {
         setScanError('Product not found — try searching by name instead.');
       } finally {
@@ -217,12 +228,55 @@ export function BarcodeScanner({ onClose, onFood }: {
                 <p className="mt-1"><MacroLine macros={scannedFood} /></p>
               </div>
             </div>
+            {scannedFood.nutritionWarning && labelEdit && (
+              <div className="mt-4 rounded-[18px] bg-[#FFF7E8] border border-[#E8C97A] p-4">
+                <p className="flex items-start gap-2 text-sm font-semibold text-[#7A5A12]">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                  <span>These numbers don&apos;t add up — {scannedFood.nutritionWarning} Fix them from the package label below; what you enter here is what gets logged.</span>
+                </p>
+                <div className="grid grid-cols-4 gap-2 mt-3">
+                  {([
+                    ['calories', 'Calories'],
+                    ['protein', 'Protein g'],
+                    ['carbs', 'Carbs g'],
+                    ['fat', 'Fat g'],
+                  ] as const).map(([key, label]) => (
+                    <label key={key} className="block">
+                      <span className="block text-[11px] font-bold text-[#7A5A12] mb-1">{label}</span>
+                      <input
+                        type="number" inputMode="decimal" min="0"
+                        value={labelEdit[key]}
+                        onChange={(e) => setLabelEdit({ ...labelEdit, [key]: e.target.value })}
+                        className="w-full h-11 rounded-xl border border-[#E8C97A] bg-white px-2 text-center text-sm font-bold text-[var(--sazon-espresso)]"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex gap-3 mt-4">
-              <button onClick={() => { setScanError(null); setScannedFood(null); void startScanner(); }}
+              <button onClick={() => { setScanError(null); setScannedFood(null); setLabelEdit(null); void startScanner(); }}
                 className="inline-flex items-center gap-1.5 px-4 h-12 rounded-full border border-[var(--sazon-border)] text-sm font-bold text-[var(--sazon-muted)]">
                 <RotateCcw className="w-4 h-4" /> Scan again
               </button>
-              <button onClick={() => onFood(scannedFood)}
+              <button onClick={() => {
+                if (labelEdit && scannedFood.nutritionWarning) {
+                  const num = (v: string, fallback: number) => {
+                    const n = Number(v);
+                    return Number.isFinite(n) && n >= 0 ? n : fallback;
+                  };
+                  const { nutritionWarning: _dropped, ...rest } = scannedFood;
+                  onFood({
+                    ...rest,
+                    calories: num(labelEdit.calories, scannedFood.calories),
+                    protein: num(labelEdit.protein, scannedFood.protein),
+                    carbs: num(labelEdit.carbs, scannedFood.carbs),
+                    fat: num(labelEdit.fat, scannedFood.fat),
+                  });
+                } else {
+                  onFood(scannedFood);
+                }
+              }}
                 className="sazon-leopard-cta flex-1 h-12 rounded-full inline-flex items-center justify-center gap-2 text-sm font-extrabold">
                 <CheckCheck className="w-4 h-4" /> Add to my meal
               </button>

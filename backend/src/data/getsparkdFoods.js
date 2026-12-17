@@ -451,6 +451,23 @@ const GETSPARKD_FOODS = [
     servingSize: 100, servingUnit: 'g',
     source: 'getsparkd',
   },
+  // ─── PANTRY / BAKING ──────────────────────────────────────────
+  {
+    // Values are the Nestlé Toll House package label (label wins):
+    // 1 Tbsp (14 g) = 70 cal, fat 4 g, carbs 9 g, sugars 8 g, sodium 0.
+    // Label states protein "<1 g" and fiber "<1 g"; 0.5 g each is used,
+    // consistent with USDA semi-sweet chocolate chips (~0.5 g per 14 g).
+    id: 'gs-semi-sweet-chocolate-morsels',
+    name: 'Semi-Sweet Morsels',
+    brand: 'Nestlé Toll House',
+    calories: 70, protein: 0.5, carbs: 9, fat: 4,
+    fiber: 0.5, sugar: 8, sodium: 0,
+    servingSize: 14, servingUnit: 'g',
+    servingNote: '1 Tbsp',
+    barcode: '028000215804',
+    barcodeIdentifiers: ['028000215804', '0028000215804'],
+    source: 'getsparkd',
+  },
 ];
 
 // ─── Normalise helper ─────────────────────────────────────────────────────────

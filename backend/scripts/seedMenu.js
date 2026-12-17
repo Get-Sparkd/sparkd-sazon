@@ -114,6 +114,10 @@ async function seedBaseFoods() {
       gsId: f.id, name: f.name, brand: f.brand || 'GetSparkd', aliases: f.aliases || [],
       calories: f.calories, protein: f.protein, carbs: f.carbs, fat: f.fat,
       fiber: f.fiber ?? 0, sugar: f.sugar ?? 0, sodium: f.sodium ?? 0,
+      ...(f.barcode ? { barcode: f.barcode } : {}),
+      ...(Array.isArray(f.barcodeIdentifiers) && f.barcodeIdentifiers.length
+        ? { barcodeIdentifiers: f.barcodeIdentifiers }
+        : {}),
       servingSize: f.servingSize, servingUnit: f.servingUnit,
       servingNote: f.servingNote || '', source: 'getsparkd', isActive: true,
     } },

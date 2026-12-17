@@ -43,6 +43,10 @@ async function seed() {
             fiber:       food.fiber  ?? 0,
             sugar:       food.sugar  ?? 0,
             sodium:      food.sodium ?? 0,
+            ...(food.barcode ? { barcode: food.barcode } : {}),
+            ...(Array.isArray(food.barcodeIdentifiers) && food.barcodeIdentifiers.length
+              ? { barcodeIdentifiers: food.barcodeIdentifiers }
+              : {}),
             servingSize: food.servingSize,
             servingUnit: food.servingUnit,
             servingNote: food.servingNote || '',
