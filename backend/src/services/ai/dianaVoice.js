@@ -23,26 +23,26 @@ const CACHE_MAX = 50;
 const TIMEOUT_MS = 12000;
 
 /**
- * Jake, 2026-12-17: remove energetic and fast, replace with slow.
- * Direction is now chill, Spanish accent, calm, slow. Flash v2.5 has no
+ * Jake, 2026-12-17: replace slow with smooth.
+ * Direction is now chill, Spanish accent, calm, smooth. Flash v2.5 has no
  * descriptive voice prompt and does not perform bracketed audio tags
  * (those are Eleven v3/v4; Flash reads them aloud), so the direction
  * becomes real voice settings plus short spoken lines. The accent itself
  * comes from Diana's clone: high similarity and speaker boost keep her,
- * low style keeps the cadence relaxed without caricature, higher
- * stability stays calm, and 0.85 speed is noticeably slower while still
- * sounding natural. Flash stays the default so her replies do not take
- * long to arrive, even though she speaks slowly; ELEVENLABS_MODEL_ID can
+ * low style keeps the cadence gentle without caricature, higher
+ * stability keeps delivery steady and even, and 0.97 speed is a natural
+ * relaxed pace, neither dragged nor rushed. Flash stays the default so
+ * her replies arrive promptly; ELEVENLABS_MODEL_ID can
  * override it.
  */
 const VOICE_SETTINGS = Object.freeze({
-  stability: 0.65,
+  stability: 0.70,
   similarity_boost: 0.88,
-  style: 0.12,
+  style: 0.15,
   use_speaker_boost: true,
-  speed: 0.85,
+  speed: 0.97,
 });
-const VOICE_TUNING_VERSION = 'chill-calm-slow-v2';
+const VOICE_TUNING_VERSION = 'chill-calm-smooth-v3';
 
 /** Eleven v3/v4 take stability, not Flash's style/speed sliders. */
 function voiceSettingsForModel(modelId) {

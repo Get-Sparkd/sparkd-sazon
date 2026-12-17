@@ -61,11 +61,11 @@ test('backend call: Diana voice, Flash model, key header only, cache', async () 
   assert.equal(body.model_id, 'eleven_flash_v2_5');
   assert.equal(body.text, 'How much peanut butter?');
   assert.equal(body.language_code, 'en');
-  // Jake: chill, Spanish accent, calm, slow. Flash has no
+  // Jake: chill, Spanish accent, calm, smooth. Flash has no
   // voice prompt, so this is settings, not stage directions.
   assert.deepEqual(body.voice_settings, {
-    stability: 0.65, similarity_boost: 0.88, style: 0.12,
-    use_speaker_boost: true, speed: 0.85,
+    stability: 0.70, similarity_boost: 0.88, style: 0.15,
+    use_speaker_boost: true, speed: 0.97,
   });
   assert.doesNotMatch(calls[0].url, /test-key/);
 });
@@ -75,8 +75,8 @@ test('audio tags never reach Flash; v3/v4 override gets supported fields only', 
   assert.equal(voice.cleanSpokenText('[chill] Perfecto, how many eggs?'),
     'Perfecto, how many eggs?');
   assert.equal(speech.cleanSpokenText('[calm] Vamos?'), 'Vamos?');
-  assert.deepEqual(voice.voiceSettingsForModel('eleven_v3'), { stability: 0.65 });
-  assert.deepEqual(voice.voiceSettingsForModel('eleven_v4_turbo'), { stability: 0.65 });
+  assert.deepEqual(voice.voiceSettingsForModel('eleven_v3'), { stability: 0.70 });
+  assert.deepEqual(voice.voiceSettingsForModel('eleven_v4_turbo'), { stability: 0.70 });
   process.env.ELEVENLABS_MODEL_ID = 'eleven_v3';
   const calls = [];
   await voice.synthesizeQuestion('How many eggs?', 'u2', {
@@ -84,11 +84,11 @@ test('audio tags never reach Flash; v3/v4 override gets supported fields only', 
   });
   const body = JSON.parse(calls[0].options.body);
   assert.equal(body.language_code, undefined);
-  assert.deepEqual(body.voice_settings, { stability: 0.65 });
+  assert.deepEqual(body.voice_settings, { stability: 0.70 });
   const service = fs.readFileSync(path.join(__dirname, '../src/services/aiService.js'), 'utf8');
-  assert.match(service, /chill, calm, slow/);
-  assert.doesNotMatch(service, /energetic, fast/);
-  assert.match(service, /relaxed pauses/);
+  assert.match(service, /chill, calm, smooth/);
+  assert.doesNotMatch(service, /energetic, fast|calm, slow|unhurried/);
+  assert.match(service, /flowing sentences/);
   assert.match(service, /at most one small Spanish word/);
   assert.match(service, /no bracketed tags/);
   const tts = fs.readFileSync(path.join(__dirname, '../src/services/ai/dianaVoice.js'), 'utf8');
@@ -151,7 +151,7 @@ test('async voiceschanged is warmed before the question', () => {
   listener();
   assert.equal(speech.speakText(win, 'How much?'), true);
   assert.equal(spoken[0].voice.name, 'Samantha');
-  assert.equal(spoken[0].rate, 0.86);
+  assert.equal(spoken[0].rate, 0.97);
 });
 
 test('Diana playback: end once, stop, blocked autoplay returns null', async () => {
