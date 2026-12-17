@@ -84,8 +84,9 @@ export const aiService = {
   /** One short follow-up in Diana's voice. The ElevenLabs key stays on
    *  the backend; missing config/failure throws and the caller falls
    *  back to the best browser voice. */
-  async questionVoice(text: string): Promise<Blob> {
-    return apiClient.postBlob('/ai/question-voice', { text });
+  async questionVoice(text: string): Promise<{ audio: Blob; model: string }> {
+    const result = await apiClient.postBlobResponse('/ai/question-voice', { text });
+    return { audio: result.audio, model: result.headers.get('x-sazon-voice-model') || '' };
   },
 
   /** Voice clip to text (ElevenLabs Scribe on the backend). The server

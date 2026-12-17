@@ -64,9 +64,9 @@ export function confirmationText(summary: string, items: ConversationItem[]): st
   const readback = String(summary || '').trim().replace(/\s+/g, ' ')
     || `Got it: ${itemList(items)}.`;
   const ended = /[.!?]$/.test(readback) ? readback : `${readback}.`;
-  return `${ended} That's ${r0(totals.calories)} calories, ${r0(totals.protein)} grams of protein, ${r0(totals.carbs)} carbs, ${r0(totals.fat)} fat. Sound right?`;
+  return `${ended} That's about ${r0(totals.calories)} calories, with ${r0(totals.protein)} grams of protein, ${r0(totals.carbs)} carbs, and ${r0(totals.fat)} fat. Does that sound right?`;
 }
 
 export function loggedText(slotLabel: string, calories: number): string {
-  return `Logged your ${String(slotLabel || 'meal').toLowerCase()} — ${r0(calories)} calories. You're all set.`;
+  return `Perfect, I logged your ${String(slotLabel || 'meal').toLowerCase()}. That's ${r0(calories)} calories, and you're all set.`;
 }

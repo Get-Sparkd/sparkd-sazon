@@ -51,7 +51,7 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
   const [needsPlayTap, setNeedsPlayTap] = useState(false);
   // The turn's generated audio, kept so replay / a blocked-autoplay Play
   // tap is instant and never pays for the same sentence twice.
-  const clipRef = useRef<{ id: number; audio: Blob } | null>(null);
+  const clipRef = useRef<{ id: number; audio: Blob; model: string } | null>(null);
   const speakingRef = useRef(false);
   const speechTokenRef = useRef(0);
   const listeningRef = useRef(false);
@@ -89,16 +89,17 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
     const fallback = (code: string) => {
       if (speechTokenRef.current !== token) return;
       // Never silent about silence: say whose voice this is and why.
-      setAudioNote(`Diana's voice was unavailable (${code}) — using your phone's voice.`);
+      setAudioNote(`PHONE VOICE — not Diana. Her voice was unavailable (${code}).`);
       if (!speakText(win(), next.text, finish)) finish();
     };
     void (async () => {
       try {
-        const audio = clipRef.current?.id === next.id
-          ? clipRef.current.audio
-          : await aiService.questionVoice(next.text);
+        const clip = clipRef.current?.id === next.id
+          ? clipRef.current
+          : { id: next.id, ...(await aiService.questionVoice(next.text)) };
         if (speechTokenRef.current !== token) return;
-        clipRef.current = { id: next.id, audio };
+        clipRef.current = clip;
+        const { audio, model } = clip;
         const { playback, error } = await playDianaAudio(win(), audio, finish);
         if (speechTokenRef.current !== token) { playback?.stop(); return; }
         if (!playback) {
@@ -109,7 +110,9 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
           setAudioNote(`Your phone blocked automatic audio (${error || 'autoplay-blocked'}).`);
           return;
         }
-        setAudioNote(null);
+        setAudioNote(model === 'eleven_v4'
+          ? "Diana's voice · Eleven v4"
+          : `Diana's voice · backup model${model ? ` (${model})` : ''} — not v4.`);
         playbackRef.current = playback;
       } catch (err) {
         const code = (err as { code?: string; status?: number })?.code
@@ -352,7 +355,7 @@ export function VoiceDescribe({ slotLabel, turn, turns, busy, onSubmit, onLogIt,
 
   const notes = (
     <>
-      {audioNote && <p className="text-[12px] font-semibold text-[var(--sazon-muted)] leading-relaxed mt-2" role="status">{audioNote}</p>}
+      {audioNote && <p className="text-sm font-black text-[var(--sazon-burgundy)] bg-white border border-[var(--sazon-burgundy)] rounded-[14px] px-3 py-2 leading-relaxed mt-3" role="status">{audioNote}</p>}
       {notice && <p className="text-sm font-semibold text-[var(--sazon-espresso)] leading-relaxed mt-3" role="status">{notice}</p>}
       {voiceError && (
         <p className="text-sm font-semibold text-[var(--sazon-burgundy)] leading-relaxed mt-3">

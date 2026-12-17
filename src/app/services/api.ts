@@ -250,7 +250,7 @@ class ApiClient {
 
   /** Authenticated JSON request whose success body is binary (Diana's
    *  spoken question). Errors keep the normal JSON/code handling. */
-  async postBlob(endpoint: string, body: unknown): Promise<Blob> {
+  async postBlobResponse(endpoint: string, body: unknown): Promise<{ audio: Blob; headers: Headers }> {
     const headers: HeadersInit = { 'Content-Type': 'application/json' };
     if (this.accessToken) headers['Authorization'] = `Bearer ${this.accessToken}`;
     const response = await fetchOrNetworkError(`${this.baseURL}${endpoint}`, {
@@ -259,7 +259,7 @@ class ApiClient {
     if (!response.ok) {
       if (response.status === 401 && this.accessToken) {
         const refreshed = await this.refreshToken();
-        if (refreshed) return this.postBlob(endpoint, body);
+        if (refreshed) return this.postBlobResponse(endpoint, body);
       }
       const data = await readJson(response) as ApiResponse<unknown> & { code?: string } | null;
       redirectToPaymentIfRequired(response.status, data?.code);
@@ -268,7 +268,11 @@ class ApiClient {
         data?.code, response.status,
       );
     }
-    return response.blob();
+    return { audio: await response.blob(), headers: response.headers };
+  }
+
+  async postBlob(endpoint: string, body: unknown): Promise<Blob> {
+    return (await this.postBlobResponse(endpoint, body)).audio;
   }
 
   async delete<T>(endpoint: string): Promise<ApiResponse<T>> {

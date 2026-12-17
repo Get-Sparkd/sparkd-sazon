@@ -23,7 +23,7 @@ const items = [
 test('a complete meal still gets a spoken read-back with real summed macros', () => {
   const text = convo.confirmationText('Got it: two eggs and a slice of sourdough.', items);
   assert.match(text, /two eggs/);
-  assert.match(text, /263 calories, 17 grams of protein, 23 carbs, 11 fat\. Sound right\?/);
+  assert.match(text, /about 263 calories, with 17 grams of protein, 23 carbs, and 11 fat\. Does that sound right\?/);
   assert.match(convo.confirmationText('', items), /2 whole Eggs/);
   // Done no longer clears the voice: it becomes a confirm turn.
   assert.match(log(), /kind: 'confirm', text/);
@@ -80,11 +80,12 @@ test('one unlocked player reused; blocked autoplay is reported, not swallowed', 
   assert.equal(result.playback, null);
   assert.equal(result.error, 'autoplay-blocked');
   assert.match(voice(), /Hear Diana/); // Play tap, clip already cached
-  assert.match(voice(), /Diana's voice was unavailable/); // visible diagnostic
+  assert.match(voice(), /PHONE VOICE — not Diana/);
+  assert.match(voice(), /Diana's voice · Eleven v4/);
   assert.match(voice(), /unlockDianaAudio\(win\(\)\)/);
 });
 
-test('speed: no review tap, fast text model, no DB round trip, short TTS', () => {
+test('quality: no review tap, fast text model, v4 reference TTS', () => {
   assert.doesNotMatch(voice(), /Here's what I heard/);
   assert.match(voice(), /if \(text\) onSubmit\(text\)/);
   assert.match(voice(), /Diana is thinking/); // thinking state immediately
@@ -94,8 +95,9 @@ test('speed: no review tap, fast text model, no DB round trip, short TTS', () =>
   const chat = controller.slice(controller.indexOf('const logChat'), controller.indexOf('const logPhoto'));
   assert.doesNotMatch(chat, /getTodayConsumed/);
   const tts = read('../src/services/ai/dianaVoice.js');
-  assert.match(tts, /eleven_flash_v2_5/);
-  assert.match(tts, /mp3_22050_32/);
+  assert.match(tts, /DEFAULT_MODEL_ID = 'eleven_v4'/);
+  assert.match(tts, /mp3_44100_128/);
+  assert.doesNotMatch(tts, /output_format=mp3_22050_32/);
   assert.match(tts, /MAX_QUESTION_CHARS = 640/);
 });
 
@@ -105,6 +107,6 @@ test('conversation visible, restart, logged confirmation, mic cleanup kept', () 
   assert.match(voice(), /Sounds right — log it/);
   assert.match(voice(), /sessionRef\.current\?\.cancel\(\)/);
   assert.equal(convo.loggedText('Breakfast', 263),
-    "Logged your breakfast — 263 calories. You're all set.");
+    "Perfect, I logged your breakfast. That's 263 calories, and you're all set.");
   assert.match(log(), /kind: 'logged'/);
 });
