@@ -3,6 +3,7 @@ const { searchGetSparkdFoods, GETSPARKD_FOODS } = require('../data/getsparkdFood
 const GetSparkdFood    = require('../models/GetSparkdFood');
 const DailyFoodDataset = require('../models/DailyFoodDataset');
 const { lookupBarcode, getBarcodeCandidates } = require('../services/barcodeService');
+const { nutritionWarning } = require('../utils/nutritionValidation');
 const mixpanel = require('../config/mixpanel');
 
 // ─── Shared normaliser ────────────────────────────────────────────────────────
@@ -313,7 +314,13 @@ const getFoodByBarcodeController = async (req, res) => {
         ],
       }).lean();
       if (cached) {
-        return res.json({ success: true, data: normaliseDoc(cached) });
+        const data = normaliseDoc(cached);
+        // A cached record can still contradict its own package label
+        // (calories vs macros) — surface that at scan time so the user
+        // can correct it from the package before logging.
+        const warning = nutritionWarning(data);
+        if (warning) data.nutritionWarning = warning;
+        return res.json({ success: true, data });
       }
     } catch (cacheErr) {
       console.warn('[barcode] DB cache check failed:', cacheErr.message);
@@ -334,7 +341,16 @@ const getFoodByBarcodeController = async (req, res) => {
     }
 
     // ── 4. Persist to GetSparkd DB so future scans are instant ───────────────
-    try {
+    // A scan result whose calories contradict its macros is NOT cached:
+    // caching it would serve the same bad values to every later scan.
+    // The user sees the warning and can correct the values from the
+    // package label before logging; the label wins.
+    const scanWarning = nutritionWarning(food);
+    if (scanWarning) {
+      food.nutritionWarning = scanWarning;
+      console.warn(`[barcode] Scan result for ${cleanUpc} failed the calorie/macro check — not caching: ${scanWarning}`);
+    }
+    if (!scanWarning) try {
       await GetSparkdFood.findOneAndUpdate(
         { gsId },
         {

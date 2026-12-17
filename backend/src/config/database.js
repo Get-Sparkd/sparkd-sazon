@@ -128,6 +128,14 @@ async function connectAndInitialize() {
   } catch (err) {
     console.error('⚠️  Coach recipe promotion failed (will retry):', err.message);
   }
+  // Value-gated food data corrections (e.g. the Nestlé morsels record
+  // whose macro fields contradicted its own package label). Idempotent;
+  // a failure retries next cold start, never 503s the app.
+  try {
+    await require('../services/foodCorrections').runFoodCorrections();
+  } catch (err) {
+    console.error('⚠️  Food corrections failed (will retry):', err.message);
+  }
 
   if (!listenersAttached) {
     listenersAttached = true;
