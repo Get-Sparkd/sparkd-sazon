@@ -23,6 +23,7 @@ const SazonDayPlan = require('../models/SazonDayPlan');
 const SazonPlanner = require('../models/SazonPlanner');
 const sazon = require('../services/sazon/sazonService');
 const ingredientsSvc = require('../services/sazon/ingredients');
+const { menuOwnerIdOr, isMenuOwner } = require('../services/sazon/menuOwner');
 const { SCALE_MIN, SCALE_MAX } = require('../services/sazon/config');
 const { ToolError, invalid, toToolError, errorPayload } = require('./errors');
 const foodsSvc = require('./foods');
@@ -342,7 +343,8 @@ async function listRecipes({ status, category, query, limit = 100 } = {}) {
  * partial recipe). With an externalId this is idempotent: a rerun returns
  * the existing recipe unchanged — use update_recipe to change it on purpose.
  */
-async function createRecipe(coachId, { recipe, externalId, draft = false }) {
+async function createRecipe(actingCoachId, { recipe, externalId, draft = false }) {
+  const coachId = await menuOwnerIdOr(actingCoachId); // Diana's menu, whoever administers
   if (externalId) {
     const existing = await CoachRecipe.findOne({ coachId, externalId }).lean();
     if (existing) return { created: false, existing: true, recipe: await present(existing) };
@@ -463,6 +465,10 @@ async function previewScaling({ recipeId, recipe, targets, mealCounts, slotType 
  * have been removed/deactivated since the draft was written, so this
  * re-checks every ingredient and runs a real scaling preview. */
 async function publishProblems(raw) {
+  if (raw.coachPersonal && !(await isMenuOwner(raw.coachId))) {
+    return [{ problem: 'That is a personal recipe, not the menu coach\'s.',
+      fix: 'Personal food stays private; create the dish as a menu recipe if Diana wants it on her menu.' }];
+  }
   const problems = await ingredientProblems(raw.ingredients);
   if (problems.length) return problems;
   const incomplete = await incompleteFoods(raw.ingredients);
@@ -616,7 +622,8 @@ async function updateMenu({ publishRecipeIds = [], unpublishRecipeIds = [], dryR
  * results: one bad recipe never blocks the rest, a rerun creates no
  * duplicates. dryRun validates everything and writes nothing.
  */
-async function importRecipes(coachId, { recipes, dryRun = false, draft = false }) {
+async function importRecipes(actingCoachId, { recipes, dryRun = false, draft = false }) {
+  const coachId = await menuOwnerIdOr(actingCoachId);
   const results = [];
   for (const [index, item] of recipes.entries()) {
     try {
@@ -846,7 +853,8 @@ async function replaceRecipe({ newRecipeId, oldRecipeId, dryRun = true, keepMenu
  * or deleting either recipe deletes its GridFS file unconditionally
  * (sazonRoutes), which would break the other dish's photo.
  */
-async function duplicateRecipe(coachId, { recipeId, recipeName, name }) {
+async function duplicateRecipe(actingCoachId, { recipeId, recipeName, name }) {
+  const coachId = await menuOwnerIdOr(actingCoachId);
   const raw = await findRecipe({ recipeId, name: recipeName });
   let copyName = String(name || '').trim();
   if (!copyName) {

@@ -52,6 +52,11 @@ const coachEmails = () =>
 const roleForEmail = (email) =>
   coachEmails().includes(String(email || '').trim().toLowerCase()) ? 'coach' : 'client';
 
+// MENU_COACH_EMAIL: the single coach whose personal recipes are the global
+// menu (see menuOwner.js). COACH_EMAILS grants coach access; this grants
+// menu ownership, and only to this exact account.
+const menuCoachEmail = () => String(process.env.MENU_COACH_EMAIL || '').trim().toLowerCase() || null;
+
 module.exports = {
   MEAL_WEIGHTS,
   SLOT_TYPES,
@@ -64,4 +69,5 @@ module.exports = {
   isPaywallEnabled,
   coachEmails,
   roleForEmail,
+  menuCoachEmail,
 };

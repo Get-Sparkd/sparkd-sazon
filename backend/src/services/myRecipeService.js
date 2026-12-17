@@ -7,6 +7,7 @@ const { fixSnapshotUnit } = require('../utils/countUnits');
 const { isRealDateString } = require('../utils/dates');
 const { GridFSBucket } = require('mongodb');
 const { inspectImage, MAX_BASE64_PHOTO_BYTES } = require('../mcp/photos');
+const { isMenuOwner, resolveMenuOwner } = require('./sazon/menuOwner');
 
 /**
  * My Recipes + the logger's fast paths (Jake 2026-12-10).
@@ -187,8 +188,7 @@ async function storePhoto(userId, tenantId, photo) {
 
 /** Owner-only: another client (or the coach) gets the same 404 as no recipe. */
 async function getRecipePhoto(id, userId, tenantId) {
-  const recipe = (await isCoachUser(userId) ? await ownCoachPersonal(id, userId) : null)
-    || await ownRecipe(id, userId, tenantId);
+  const recipe = (await ownCoachPersonal(id, userId)) || await ownRecipe(id, userId, tenantId);
   if (!recipe.photoFileId) throw fail(404, 'Photo not found');
   return { fileId: recipe.photoFileId, contentType: recipe.photoContentType || 'image/jpeg' };
 }
@@ -198,19 +198,18 @@ async function getRecipePhoto(id, userId, tenantId) {
 // Jake (2026-12-13): "whenever she creates a recipe, that should
 // automatically go into the menus... everything that she does needs to
 // actually live inside the menu... all of her new things should go at the
-// top". So a coach (role === 'coach', the COACH_EMAILS mechanism — never a
-// name or email in code) has NO private MyRecipe: Menu > My Recipes, Save
+// top". So the MENU_COACH_EMAIL coach alone (menuOwner.js — never a name
+// or email in code, and never merely role === 'coach') has NO private
+// MyRecipe: Menu > My Recipes, Save
 // as my recipe from the logger and a logged meal all create/edit/delete the
 // one published CoachRecipe clients see, at the top of its category.
 // Clients are untouched: their rows, privacy and copy are exactly as before.
 
 const sazonSvc = () => require('./sazon/sazonService');
 
-async function isCoachUser(userId) {
-  if (!mongoose.isValidObjectId(userId)) return false;
-  const user = await require('../models/User').findById(userId).select('role').lean();
-  return user?.role === 'coach';
-}
+// Menu ownership, NOT coach access: any other coach (Jake administering
+// the app included) keeps personal recipes private like a client.
+const isCoachUser = isMenuOwner;
 
 /**
  * Macro roles for a logger recipe, deterministic and never invented
@@ -267,7 +266,8 @@ function assertPublishableItems(items) {
  *  plus where it lives on the menu. Items are the effective nutrition
  *  source (live food record, or her saved snapshot), so what she edits is
  *  exactly what clients are portioned from. */
-async function serializeCoachPersonal(recipe) {
+async function serializeCoachPersonal(recipe, global = null) {
+  if (global === null) global = await isMenuOwner(recipe.coachId);
   const sazon = sazonSvc();
   const foodMap = await sazon.foodsById((recipe.ingredients || []).map((i) => i.foodId));
   const items = (recipe.ingredients || []).map((ing) => {
@@ -288,7 +288,7 @@ async function serializeCoachPersonal(recipe) {
     mealType: recipe.category,
     category: recipe.category,
     status: recipe.status,
-    global: true,
+    global,
     coachPersonal: true,
     menuTab: sazon.MENU_TABS_BY_CATEGORY[recipe.category] || null,
     menuTopAt: recipe.menuTopAt || null,
@@ -340,9 +340,9 @@ async function syncCoachRoles() {
 }
 
 /**
- * One-time, idempotent promotion of private recipes a coach saved before
- * 2026-12-13. Scope, exactly: MyRecipe rows owned by role==='coach' users
- * (after syncCoachRoles) become published coachPersonal CoachRecipes in
+ * Idempotent promotion of private recipes the menu owner saved before
+ * she was configured. Scope, exactly: MyRecipe rows owned by the
+ * MENU_COACH_EMAIL account become published coachPersonal CoachRecipes in
  * their STORED category, photo and amounts carried over, top-placed by
  * their original creation time; that coach's logged meals are repointed at
  * the global record and the private row is deleted. A row with no stored
@@ -352,12 +352,20 @@ async function syncCoachRoles() {
  */
 async function promoteCoachPersonalRecipes(onlyCoachId = null) {
   await syncCoachRoles();
-  const User = require('../models/User');
   const CoachRecipe = require('../models/CoachRecipe');
-  const coaches = await User.find({ role: 'coach', ...(onlyCoachId ? { _id: onlyCoachId } : {}) })
-    .select('_id').lean();
-  const out = { promoted: 0, skipped: 0 };
-  if (!coaches.length) return out;
+  const { owner } = await resolveMenuOwner();
+  const out = { promoted: 0, skipped: 0, remediated: 0 };
+  if (!owner) return out; // fail closed: nobody auto-publishes
+  // Reversible cleanup of the 2026-12-17 bug, provable from stored fields
+  // alone: a PERSONAL record not owned by the menu owner comes off the
+  // global menu (draft, never deleted; its owner still sees and can log
+  // it, and past day-plan snapshots are untouched). Intentional panel/MCP
+  // and seeded records are not coachPersonal and are never touched here.
+  out.remediated = (await CoachRecipe.updateMany(
+    { coachPersonal: true, coachId: { $ne: owner._id }, status: 'published' },
+    { $set: { status: 'draft', menuTopAt: null } })).modifiedCount || 0;
+  if (onlyCoachId && String(onlyCoachId) !== String(owner._id)) return out;
+  const coaches = [owner];
   const rows = await MyRecipe.find({ userId: { $in: coaches.map((c) => c._id) } })
     .sort({ createdAt: 1 }).lean();
   for (const row of rows) {
@@ -443,62 +451,56 @@ async function createRecipeFromMeals(userId, tenantId, body = {}) {
 }
 
 async function listRecipes(userId, tenantId) {
-  if (await isCoachUser(userId)) {
-    await promoteCoachPersonalRecipes(userId).catch(() => {});
-    const [global, left] = await Promise.all([
-      require('../models/CoachRecipe').find({ coachId: userId, coachPersonal: true })
-        .sort({ lastLoggedAt: -1, updatedAt: -1 }).limit(200).lean(),
-      // Only a flagged row promotion could not publish honestly can be
-      // left; she still sees it, with the reason, rather than losing it.
-      MyRecipe.find({ userId, tenantId }).limit(200),
-    ]);
-    return [...(await Promise.all(global.map(serializeCoachPersonal))), ...left.map(serialize)];
-  }
-  const recipes = await MyRecipe.find({ userId, tenantId })
-    .sort({ lastLoggedAt: -1, updatedAt: -1 }).limit(200);
-  return recipes.map(serialize);
+  const owner = await isCoachUser(userId);
+  if (owner) await promoteCoachPersonalRecipes(userId).catch(() => {});
+  const [personal, recipes] = await Promise.all([
+    // The menu owner's global records; for anyone else only legacy
+    // personal records the old any-coach rule created, still theirs alone.
+    require('../models/CoachRecipe').find({ coachId: userId, coachPersonal: true })
+      .sort({ lastLoggedAt: -1, updatedAt: -1 }).limit(200).lean(),
+    MyRecipe.find({ userId, tenantId })
+      .sort({ lastLoggedAt: -1, updatedAt: -1 }).limit(200),
+  ]);
+  return [...(await Promise.all(personal.map((r) => serializeCoachPersonal(r, owner)))),
+    ...recipes.map(serialize)];
 }
 
 async function getRecipe(id, userId, tenantId) {
-  if (await isCoachUser(userId)) {
-    const global = await ownCoachPersonal(id, userId);
-    if (global) return serializeCoachPersonal(global.toObject());
-  }
+  const global = await ownCoachPersonal(id, userId);
+  if (global) return serializeCoachPersonal(global.toObject());
   return serialize(await ownRecipe(id, userId, tenantId));
 }
 
 async function updateRecipe(id, userId, tenantId, body = {}) {
-  if (await isCoachUser(userId)) {
-    const global = await ownCoachPersonal(id, userId);
-    if (global) {
-      // One global record: this edit is what clients see from now on.
-      // Days already planned/logged keep their own snapshots.
-      if (body.name !== undefined) global.name = validName(body.name);
-      if (body.mealType !== undefined) {
-        const category = validMealType(body.mealType);
-        if (category !== global.category) {
-          global.category = category;
-          global.eligibleCategories = [category];
-          if (global.status === 'published') { global.menuTopAt = sazonSvc().nextMenuTopAt(); global.sortOrder = null; }
-        }
+  const global = await ownCoachPersonal(id, userId);
+  if (global) {
+    // One global record: this edit is what clients see from now on.
+    // Days already planned/logged keep their own snapshots.
+    if (body.name !== undefined) global.name = validName(body.name);
+    if (body.mealType !== undefined) {
+      const category = validMealType(body.mealType);
+      if (category !== global.category) {
+        global.category = category;
+        global.eligibleCategories = [category];
+        if (global.status === 'published') { global.menuTopAt = sazonSvc().nextMenuTopAt(); global.sortOrder = null; }
       }
-      if (body.items !== undefined) {
-        const items = validItems(body.items);
-        assertPublishableItems(items);
-        global.ingredients = await ingredientsFromItems(items);
-      }
-      let old = null;
-      if (body.photoBase64 !== undefined) {
-        const photo = validPhoto(body.photoBase64);
-        old = global.photoFileId;
-        global.photoFileId = await storePhoto(userId, tenantId, photo);
-        global.photoContentType = photo.contentType;
-        global.photoIsCoachUpload = true;
-      }
-      await global.save();
-      if (old) await deletePhotoQuietly(old);
-      return serializeCoachPersonal(global.toObject());
     }
+    if (body.items !== undefined) {
+      const items = validItems(body.items);
+      assertPublishableItems(items);
+      global.ingredients = await ingredientsFromItems(items);
+    }
+    let old = null;
+    if (body.photoBase64 !== undefined) {
+      const photo = validPhoto(body.photoBase64);
+      old = global.photoFileId;
+      global.photoFileId = await storePhoto(userId, tenantId, photo);
+      global.photoContentType = photo.contentType;
+      global.photoIsCoachUpload = true;
+    }
+    await global.save();
+    if (old) await deletePhotoQuietly(old);
+    return serializeCoachPersonal(global.toObject());
   }
   const recipe = await ownRecipe(id, userId, tenantId);
   if (body.name !== undefined) recipe.name = validName(body.name);
@@ -530,13 +532,11 @@ async function updateRecipe(id, userId, tenantId, body = {}) {
 }
 
 async function deleteRecipe(id, userId, tenantId) {
-  if (await isCoachUser(userId)) {
-    const global = await require('../models/CoachRecipe')
-      .findOneAndDelete(coachPersonalQuery(id, userId));
-    if (global) {
-      await deletePhotoQuietly(global.photoFileId);
-      return { id: String(global._id), deleted: true, global: true };
-    }
+  const global = await require('../models/CoachRecipe')
+    .findOneAndDelete(coachPersonalQuery(id, userId));
+  if (global) {
+    await deletePhotoQuietly(global.photoFileId);
+    return { id: String(global._id), deleted: true, global: await isCoachUser(userId) };
   }
   const recipe = await MyRecipe.findOneAndDelete(ownerQuery(id, userId, tenantId));
   if (!recipe) throw fail(404, 'Recipe not found');
@@ -595,7 +595,7 @@ async function logItems(userId, tenantId, body = {}, { myRecipeId = null } = {})
  * re-portioned to the slot budget — Diana's recipes scale, hers are hers.
  */
 async function logRecipe(id, userId, tenantId, body = {}) {
-  const global = await isCoachUser(userId) ? await ownCoachPersonal(id, userId) : null;
+  const global = await ownCoachPersonal(id, userId);
   const recipe = global
     ? { _id: global._id, mealType: global.category,
         items: (await serializeCoachPersonal(global.toObject())).items,

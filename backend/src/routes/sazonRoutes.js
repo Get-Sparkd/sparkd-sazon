@@ -8,6 +8,7 @@ const { requireEntitlement } = require('../middleware/entitlement');
 const CoachRecipe = require('../models/CoachRecipe');
 const sazon = require('../services/sazon/sazonService');
 const planner = require('../services/sazon/planner');
+const { clientVisibleRecipes } = require('../services/sazon/menuOwner');
 const ingredientsSvc = require('../services/sazon/ingredients');
 const { calculateMacros } = require('../services/sazon/macroCalculator');
 
@@ -77,7 +78,7 @@ router.put('/planner/checks', handle(async (req) => ({ data: await planner.saveC
 router.get('/recipes/:id/photo', async (req, res, next) => {
   try {
     const query = { ...sazon.recipeByIdQuery(req.params.id) };
-    if (req.user.role !== 'coach') query.status = 'published';
+    if (req.user.role !== 'coach') { query.status = 'published'; query.$and = [await clientVisibleRecipes()]; }
     const recipe = await CoachRecipe.findOne(query).lean();
     if (!recipe?.photoFileId) return res.status(404).json({ success: false, message: 'Photo not found.' });
     const bucket = new GridFSBucket(mongoose.connection.db);

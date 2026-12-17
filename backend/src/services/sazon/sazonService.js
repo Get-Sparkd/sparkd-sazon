@@ -20,6 +20,7 @@ const { calculateFiberTarget } = require('../macroTargets');
 const { validateCalculatorInputs } = require('./macroCalculator');
 const { isRealDateString } = require('../../utils/dates');
 const { STATIC_MENU_PHOTOS } = require('../../data/menu/staticPhotos');
+const { clientVisibleRecipes, menuOwnerIdOr, isMenuOwner } = require('./menuOwner');
 
 const TABS = {
   breakfasts: { categories: ['breakfast'], slotTypes: ['breakfast'] },
@@ -434,7 +435,8 @@ async function buildGuidance(day) {
   if (g.state !== 'blank' && empty.length) {
     const types = [...new Set(empty.map((x) => x.type))];
     const recipes = await CoachRecipe.find({
-      status: 'published', alcohol: { $ne: true }, ...inCategories(types),
+      status: 'published', alcohol: { $ne: true },
+      $and: [inCategories(types), await clientVisibleRecipes()],
     }).lean();
     const foodMap = await foodsById(recipes.flatMap((r) => (r.ingredients || []).map((x) => x.foodId)));
     const bySlot = suggestionsForDay(day, recipes, foodMap, g);
@@ -891,7 +893,8 @@ async function getMenu(userId, tenantId, { tab, date: dateInput, slotId }) {
   if (!TABS[tab]) throw httpError(400, 'tab must be breakfasts, lunch_dinners or snacks');
   const date = validDate(dateInput);
   const resolved = await resolveBudget(userId, tenantId, { date, slotId, slotTypes: TABS[tab].slotTypes });
-  const recipes = await CoachRecipe.find({ status: 'published', ...inCategories(TABS[tab].categories) })
+  const recipes = await CoachRecipe.find({ status: 'published',
+    $and: [inCategories(TABS[tab].categories), await clientVisibleRecipes()] })
     .sort({ name: 1 })
     .lean();
   // New dishes first (newest first), then Diana's seeded / reordered
@@ -922,7 +925,8 @@ async function getMenu(userId, tenantId, { tab, date: dateInput, slotId }) {
 }
 
 async function getClientRecipe(userId, tenantId, id, { date: dateInput, slotId }) {
-  const recipe = await CoachRecipe.findOne({ ...recipeByIdQuery(id), status: 'published' }).lean();
+  const recipe = await CoachRecipe.findOne({ ...recipeByIdQuery(id), status: 'published',
+    $and: [await clientVisibleRecipes()] }).lean();
   if (!recipe) throw httpError(404, 'Recipe not found');
   const date = validDate(dateInput);
   const resolved = await resolveBudget(userId, tenantId, { date, slotId, slotTypes: eligibleOf(recipe) });
@@ -940,7 +944,8 @@ async function getClientRecipe(userId, tenantId, id, { date: dateInput, slotId }
 
 async function selectRecipe(userId, tenantId, slotId, { date: dateInput, recipeId, source } = {}) {
   const date = validDate(dateInput);
-  const recipe = await CoachRecipe.findOne({ ...recipeByIdQuery(recipeId), status: 'published' }).lean();
+  const recipe = await CoachRecipe.findOne({ ...recipeByIdQuery(recipeId), status: 'published',
+    $and: [await clientVisibleRecipes()] }).lean();
   if (!recipe) throw httpError(404, 'Recipe not found');
   const { selections, loggedMeals, setup, currentSetup } =
     await loadDay(userId, tenantId, date, await getSetup(userId, tenantId));
@@ -1089,7 +1094,9 @@ async function createCoachRecipe(coachId, body) {
   data.publishWhenComplete = Boolean(incomplete.length);
   data.menuTopAt = data.status === 'published' ? nextMenuTopAt() : null;
   data.sortOrder = null;
-  const recipe = await CoachRecipe.create({ ...data, coachId });
+  // Intentional panel/MCP menu work belongs to the menu owner, whoever
+  // is administering; personal food never comes through here.
+  const recipe = await CoachRecipe.create({ ...data, coachId: await menuOwnerIdOr(coachId) });
   return {
     ...(await serializeCoachRecipe(recipe.toObject())),
     ...(incomplete.length ? {
@@ -1164,6 +1171,9 @@ async function updateCoachRecipe(id, body) {
 async function setCoachRecipePublished(id, published) {
   const existing = await getCoachRecipe(id);
   if (published) {
+    if (existing.coachPersonal && !(await isMenuOwner(existing.coachId))) {
+      throw httpError(400, 'That is a personal recipe, not the menu coach\'s, so it cannot go on everyone\'s menu.');
+    }
     if (!existing.ingredients?.length) throw httpError(400, 'At least one ingredient is required');
     await assertFoodsExist(existing.ingredients);
     // A draft food with an incomplete label (MCP allowIncomplete) has
@@ -1243,7 +1253,8 @@ async function planDay(userId, tenantId, { date: dateInput, nonce, previousPlan,
   const recentNames = [...new Set(recentPlans.flatMap((x) => (x.selections || []).map((y) => y.name)))].slice(0, 20);
 
   const types = [...new Set(empty.map((x) => x.type))];
-  const recipes = await CoachRecipe.find({ status: 'published', alcohol: { $ne: true }, ...inCategories(types) }).lean();
+  const recipes = await CoachRecipe.find({ status: 'published', alcohol: { $ne: true },
+    $and: [inCategories(types), await clientVisibleRecipes()] }).lean();
   // Kept meals re-solve jointly with the new picks (a manual drink included),
   // so their recipes are loaded too — preview then equals applying.
   const keptIds = day.slots.filter((x) => x.status === 'recipe')
