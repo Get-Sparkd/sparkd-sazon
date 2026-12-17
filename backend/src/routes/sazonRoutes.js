@@ -54,6 +54,22 @@ router.post('/today/slots/:slotId/recipe', handle(async (req) => ({
 router.delete('/today/slots/:slotId', handle(async (req) => ({
   data: await sazon.clearSlot(req.user._id, req.tenantId, req.params.slotId, req.query.date || req.body?.date),
 })));
+// Planned vs eaten (Jake, 2026-12-17): hand-set portions freeze a meal at
+// the client's amounts; base restores Diana's written amounts exactly;
+// auto hands a still-planned meal back to the solver; eaten freezes the
+// meal at the amounts showing. All return the full day, in place.
+router.put('/today/slots/:slotId/portions', handle(async (req) => ({
+  data: await sazon.setSlotPortions(req.user._id, req.tenantId, req.params.slotId, req.body || {}),
+})));
+router.post('/today/slots/:slotId/portions/base', handle(async (req) => ({
+  data: await sazon.useBasePortions(req.user._id, req.tenantId, req.params.slotId, req.body || {}),
+})));
+router.post('/today/slots/:slotId/portions/auto', handle(async (req) => ({
+  data: await sazon.resetSlotPortions(req.user._id, req.tenantId, req.params.slotId, req.body || {}),
+})));
+router.post('/today/slots/:slotId/eaten', handle(async (req) => ({
+  data: await sazon.markSlotEaten(req.user._id, req.tenantId, req.params.slotId, req.body || {}),
+})));
 
 router.post('/today/plan', handle(async (req) => ({ data: await sazon.planDay(req.user._id, req.tenantId, req.body || {}) })));
 router.post('/today/plan/apply', handle(async (req) => ({ data: await sazon.applyPlan(req.user._id, req.tenantId, req.body || {}) })));

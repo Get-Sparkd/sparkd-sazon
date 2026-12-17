@@ -146,6 +146,9 @@ function computeDay({ targets, mealCounts, selections = {}, loggedMeals = [], we
         status: 'logged',
         selection: {
           kind: 'logged',
+          // Logged food was eaten by definition — the day says so plainly.
+          state: 'eaten',
+          portionsManual: false,
           name: meals.length === 1 ? meals[0].name : `${meals[0].name} + ${meals.length - 1} more`,
           // Logged from her own recipe: its photo is the meal's photo.
           photoUrl: meals.find((m) => m.photoUrl)?.photoUrl || null,
@@ -160,7 +163,11 @@ function computeDay({ targets, mealCounts, selections = {}, loggedMeals = [], we
       const sel = getSelection(slot.id);
       filled.set(slot.id, {
         status: 'recipe',
-        selection: { ...sel, kind: 'recipe', macros: roundMacros(sel.macros) },
+        selection: {
+          ...sel, kind: 'recipe', macros: roundMacros(sel.macros),
+          state: sel.state === 'eaten' ? 'eaten' : 'planned',
+          portionsManual: Boolean(sel.portionsManual),
+        },
       });
     }
   }
@@ -187,6 +194,10 @@ function computeDay({ targets, mealCounts, selections = {}, loggedMeals = [], we
     slots: slots.map((slot) => ({
       ...slot,
       status: filled.get(slot.id)?.status || 'empty',
+      // Planned vs eaten, one field on every slot: 'eaten' for logged food
+      // and for a recipe the client marked eaten, 'planned' for a picked
+      // recipe not yet eaten, null while the slot is empty.
+      state: filled.get(slot.id)?.selection?.state || null,
       budget: filled.has(slot.id) ? null : budgets.get(slot.id),
       selection: filled.get(slot.id)?.selection || null,
     })),
@@ -628,6 +639,49 @@ function scaleRecipe(ingredients = [], budget, { alcohol = false } = {}) {
   return { budget: out.budget, macros: out.macros, fit: out.fit, scaling: out.scaling, ingredients: out.ingredients };
 }
 
+// ── Hand-set portions (Planned/Eaten, Jake 2026-12-17) ──────────────────────
+//
+// A client can set a planned meal's portions herself — steppers/direct
+// entry, or one tap back to Diana's base amounts. The math is never
+// guessed: each snapshot ingredient carries its own per-amount nutrition
+// (its saved macros at its saved amount), so a new amount reprices from
+// that rate in code. An ingredient whose snapshot has no usable rate
+// (no macros, or a zero amount to divide by) cannot be repriced and is
+// NOT adjustable — the service refuses rather than inventing numbers.
+
+/** True when a snapshot ingredient's own saved nutrition can reprice it. */
+function ingredientAdjustable(ing) {
+  if (!ing || !(Number(ing.amount) > 0) || !ing.macros) return false;
+  return MACRO_KEYS.every((k) => Number.isFinite(Number(ing.macros[k])));
+}
+
+/**
+ * Apply hand-set amounts to a snapshot's ingredients.
+ * amounts: array parallel to `ingredients`; a null/undefined entry keeps
+ * the current amount. Manual amounts land on practical quantities (count
+ * units snap to whole/half — 2.4 eggs becomes 2; continuous amounts round
+ * the engine's usual way). With {exact:true} the amount is used verbatim
+ * ("Use base amounts" restores Diana's written amounts exactly, 37.5 g of
+ * onion included). Returns a NEW ingredients array; throws Error on an
+ * unusable amount or a non-adjustable ingredient being changed.
+ */
+function repriceIngredients(ingredients = [], amounts = [], { exact = false } = {}) {
+  return ingredients.map((ing, i) => {
+    const raw = amounts[i];
+    if (raw === null || raw === undefined) return { ...ing };
+    const wanted = Number(raw);
+    if (!Number.isFinite(wanted) || wanted <= 0) {
+      throw new Error(`Amount for ${ing.name || 'an ingredient'} must be a positive number`);
+    }
+    const amount = exact ? wanted : practicalAmount(ing, wanted);
+    if (amount === Number(ing.amount)) return { ...ing }; // already there: nothing to reprice
+    if (!ingredientAdjustable(ing)) {
+      throw new Error(`"${ing.name || 'That ingredient'}" has no saved nutrition to reprice from, so its amount cannot be changed here`);
+    }
+    return { ...ing, amount, macros: roundMacros(scaleMacros(ing.macros, amount / Number(ing.amount))) };
+  });
+}
+
 module.exports = {
   MACRO_KEYS,
   zeroMacros,
@@ -645,4 +699,6 @@ module.exports = {
   solveBoundedLSQ,
   practicalAmount,
   fitFor,
+  ingredientAdjustable,
+  repriceIngredients,
 };

@@ -11,7 +11,7 @@ import { PlanMyDay } from '../components/PlanMyDay';
 import {
   AdjustedReveal, AlsoLoggedToday, BrandLockup, CARD, CoachAvatar, EmptyCard, ErrorState,
   GUIDANCE_TONE, LoadingState, MacroLine, ProfileAvatar, RecipePhoto, RemoveLoggedDialog,
-  SelectionName, SlotSuggestions, adjustmentRowsFor, honestHeadline, materiallyOff, offText, prettyDate,
+  SelectionName, SlotStatePill, SlotSuggestions, adjustmentRowsFor, honestHeadline, materiallyOff, offText, prettyDate,
   r0, rememberDayBefore, tabForSlotType, takeAdjustment, type AdjustmentRow,
 } from '../components/sazon';
 import {
@@ -197,6 +197,19 @@ export function Today() {
     }
   };
 
+  // Mark as eaten freezes the meal at the amounts showing; the returned
+  // day (planned meals re-solved around it) swaps in place.
+  const markEaten = async (slot: DaySlot) => {
+    setBusySlot(slot.id);
+    try {
+      setToday(await sazonService.markSlotEaten(slot.id, date));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not mark that meal as eaten');
+    } finally {
+      setBusySlot(null);
+    }
+  };
+
   const menuHref = (s: DaySlot) => `/menu?tab=${tabForSlotType(s.type)}&slotId=${encodeURIComponent(s.id)}&date=${date}`;
   const logHref = (s: DaySlot) => `/log?slotId=${encodeURIComponent(s.id)}&date=${date}&mealType=${s.type}&label=${encodeURIComponent(s.label)}&from=today`;
   // A logged meal opens ITS detail in the logger — never a recipe page.
@@ -322,7 +335,7 @@ export function Today() {
                     const isNext = nextEmpty?.id === slot.id;
                     const { icon: SlotIcon, tone } = SLOT_ICONS[slot.type];
                     const pill = slot.selection
-                      ? <span className="rounded-full bg-[#EDF1E9] px-2.5 py-1 text-[11px] font-bold text-[#435437] flex-shrink-0">{slot.status === 'logged' ? 'Logged · Off menu' : slot.selection.source === 'plan' ? 'Planned' : 'Selected'}</span>
+                      ? <SlotStatePill slot={slot} />
                       : isNext
                         ? <span className="rounded-full bg-[#F5EDDB] px-2.5 py-1 text-[11px] font-extrabold text-[var(--sazon-gold-deep)] flex-shrink-0">{date === localDateString() ? 'Up next' : 'Open'}</span>
                         : <span className="rounded-full bg-[#F5F4F1] px-2.5 py-1 text-[11px] font-bold text-[var(--sazon-muted)] flex-shrink-0">Reserved</span>;
@@ -361,9 +374,17 @@ export function Today() {
                           </div>
                           {slot.selection ? (
                             <div className="flex items-center gap-4 pt-0.5">
-                              <button onClick={() => navigate(menuHref(slot))} className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--sazon-espresso)]">
-                                <RefreshCw className="w-4 h-4" /> Swap
-                              </button>
+                              {!(slot.status === 'recipe' && slot.state === 'eaten') && (
+                                <button onClick={() => navigate(menuHref(slot))} className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--sazon-espresso)]">
+                                  <RefreshCw className="w-4 h-4" /> Swap
+                                </button>
+                              )}
+                              {slot.status === 'recipe' && slot.state === 'planned' && (
+                                <button disabled={busySlot === slot.id} onClick={() => void markEaten(slot)}
+                                  className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--sazon-burgundy)]">
+                                  <Check className="w-4 h-4" /> Mark as eaten
+                                </button>
+                              )}
                               <button disabled={busySlot === slot.id}
                                 onClick={() => (slot.status === 'logged' ? setRemovingLogged(slot) : void clearSlot(slot))}
                                 className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--sazon-muted)]">

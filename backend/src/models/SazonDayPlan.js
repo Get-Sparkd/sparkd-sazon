@@ -68,6 +68,15 @@ const sazonDayPlanSchema = new mongoose.Schema(
         // 'plan' = auto-applied by Plan My Day (Shuffle may replace it);
         // anything else is the client's own pick and is never touched.
         source: { type: String, enum: ['manual', 'plan'], default: 'manual' },
+        // Planned vs eaten (Jake, 2026-12-17): 'planned' = picked, not yet
+        // eaten — auto-scaled and re-solved as the day changes. 'eaten' =
+        // the client marked it eaten at the amounts shown; frozen forever,
+        // never re-scaled. Absent on pre-state snapshots = 'planned'.
+        state: { type: String, enum: ['planned', 'eaten'], default: 'planned' },
+        // Portions were set by hand (steppers / "Use base amounts"): also
+        // frozen — the solver leaves them alone and plans around them.
+        portionsManual: { type: Boolean, default: false },
+        eatenAt: { type: Date, default: null },
       },
     ],
     // Recent auto plans, most recent first: [[{slotId, recipeId}]] — Shuffle
