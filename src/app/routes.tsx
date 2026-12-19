@@ -18,14 +18,33 @@ import { EULA } from './screens/EULA';
 import { CookiePolicy } from './screens/CookiePolicy';
 import { TermsAndConditions } from './screens/TermsAndConditions';
 import { BillingSuccess, Resubscribe } from './screens/Resubscribe';
+import { Landing } from './screens/Landing';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { SubscriptionGuard } from './components/SubscriptionGuard';
+import { useAuth } from './context/AuthContext';
 
 function Guarded({ children }: { children: React.ReactNode }) {
   return (
     <ProtectedRoute>
       <SubscriptionGuard>{children}</SubscriptionGuard>
     </ProtectedRoute>
+  );
+}
+
+/**
+ * The root is the front door twice over: a logged-out visitor gets the
+ * public marketing landing page; a signed-in member gets the app exactly
+ * as before (same guards, same layout). While auth is still resolving,
+ * the guarded branch renders its own loading state, so nobody sees the
+ * landing page flash before their session restores.
+ */
+function RootGate() {
+  const { isAuthenticated, isLoading } = useAuth();
+  if (!isLoading && !isAuthenticated) return <Landing />;
+  return (
+    <Guarded>
+      <Layout />
+    </Guarded>
   );
 }
 
@@ -39,6 +58,7 @@ function CoachPage({ children }: { children: React.ReactNode }) {
 }
 
 export const router = createBrowserRouter([
+  { path: '/welcome', Component: Landing },
   { path: '/login', Component: Login },
   { path: '/register', Component: Register },
   { path: '/forgot-password', Component: ForgotPassword },
@@ -81,11 +101,7 @@ export const router = createBrowserRouter([
   { path: '/coach/recipes/:id', element: <CoachPage><CoachRecipeEditor /></CoachPage> },
   {
     path: '/',
-    element: (
-      <Guarded>
-        <Layout />
-      </Guarded>
-    ),
+    element: <RootGate />,
     children: [
       { index: true, Component: Today },
       { path: 'today', Component: Today },
