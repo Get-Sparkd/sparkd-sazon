@@ -34,7 +34,8 @@ const DEFAULT_MEAL_COUNTS = Object.freeze({ breakfast: 1, lunch: 1, dinner: 1, s
 const SCALE_MIN = 0.25;
 const SCALE_MAX = 3;
 
-// Jake's pricing: $7/month via Stripe (mobile web), a 7-day
+// Jake's pricing: two monthly tiers via Stripe (mobile web) — $21
+// App only, $99 full program with Diana — and a 7-day
 // card-required trial for new subscribers (once per user) and coach coupons
 // in our own DB (services/entitlement.js). Gate off unless
 // PAYWALL_ENABLED=true; coach bypasses.

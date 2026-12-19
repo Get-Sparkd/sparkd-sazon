@@ -27,11 +27,21 @@ export function BillingSection() {
     finally { setBusy(false); }
   };
 
-  const plan = s?.plan === 'yearly' ? 'Yearly' : s?.plan === 'monthly' ? 'Monthly' : null;
+  const plan = s?.plan === 'program' ? 'Sparkd Society' : s?.plan === 'monthly' ? 'Sparkd Sazón App' : null;
   return (
     <div className="p-5 space-y-3">
       {!s ? <p className="text-sm text-gray-500">Loading your billing status…</p>
-      : s.source === 'coupon' ? (
+      : s.source === 'bundle' ? (
+        <p className="text-sm text-gray-700 leading-relaxed">
+          <strong>Included with your Everfit membership</strong>
+          {s.bundle?.currentPeriodEnd
+            ? (s.bundle.cancelAtPeriodEnd
+              ? <> — your membership ends {fmtBillingDate(s.bundle.currentPeriodEnd)}, and Sazon access ends with it.</>
+              : <> — active through {fmtBillingDate(s.bundle.currentPeriodEnd)}, and it renews with your membership.</>)
+            : '.'}
+          {' '}No card on file with Sazon, nothing will be charged here.
+        </p>
+      ) : s.source === 'coupon' ? (
         <p className="text-sm text-gray-700 leading-relaxed">
           {s.coupon?.lifetime
             ? <><strong>Free for life</strong> with coupon {s.coupon.code}. No card on file, nothing will ever be charged.</>
@@ -47,6 +57,7 @@ export function BillingSection() {
       ) : s.isActive ? (
         <p className="text-sm text-gray-700 leading-relaxed">
           <strong>{plan || 'Subscription'} — active</strong>
+          {s.amount != null ? ` · ${new Intl.NumberFormat('en-US', { style: 'currency', currency: (s.currency || 'usd').toUpperCase() }).format(s.amount / 100)}/month` : ''}
           {s.currentPeriodEnd ? (s.willCancelAtPeriodEnd
             ? `, access until ${fmtBillingDate(s.currentPeriodEnd)} (canceled, no renewal).`
             : `, renews ${fmtBillingDate(s.currentPeriodEnd)}.`) : '.'}

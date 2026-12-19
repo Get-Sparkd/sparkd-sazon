@@ -142,6 +142,28 @@ const userSchema = new mongoose.Schema(
     // here — CouponRedemption is its only record.
     trialUsed: { type: Boolean, default: false },
     trialUsedAt: { type: Date, default: null },
+    // Everfit bundle membership (services/bundleService): Diana's Everfit
+    // clients get Sazon free while their Everfit subscription is active.
+    // Written ONLY by the bundle service (Stripe webhook / Zapier signal /
+    // coach manual override); entitlement reads it via services/entitlement.
+    bundle: {
+      status: {
+        type: String,
+        enum: ['none', 'incomplete', 'incomplete_expired', 'trialing', 'active', 'past_due', 'canceled', 'unpaid', 'paused'],
+        default: 'none',
+      },
+      stripeCustomerId: { type: String, default: null },
+      stripeSubscriptionId: { type: String, default: null },
+      // The email Everfit bills (matching key; may differ from the login
+      // email until a coach links the records).
+      email: { type: String, default: null },
+      currentPeriodEnd: { type: Date, default: null },
+      cancelAtPeriodEnd: { type: Boolean, default: false },
+      source: { type: String, enum: ['stripe_webhook', 'zapier', 'manual', null], default: null },
+      lastEventAt: { type: Date, default: null },
+      lastEventId: { type: String, default: null },
+      lastSyncedAt: { type: Date, default: null },
+    },
     // DEPRECATED embedded summary: nothing reads or writes it any more
     // (Subscription + CouponRedemption are the truth; it went stale and its
     // enum broke admin deactivation). Kept only so legacy docs still load.

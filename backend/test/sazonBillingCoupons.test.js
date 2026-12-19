@@ -71,8 +71,8 @@ function subObj(id, user, o = {}) {
     current_period_end: o.periodEnd === null ? null : (o.periodEnd ?? nowS() + 30 * DAY),
     trial_start: o.trialStart ?? null, trial_end: o.trialEnd ?? null,
     canceled_at: o.canceledAt ?? null, cancel_at: null, ended_at: o.endedAt ?? null,
-    items: { data: [{ price: { id: price, unit_amount: price === 'price_year' ? 5000 : 500, currency: 'usd',
-      recurring: { interval: price === 'price_year' ? 'year' : 'month', interval_count: 1 } } }] } };
+    items: { data: [{ price: { id: price, unit_amount: price === 'price_program' ? 9900 : 2100, currency: 'usd',
+      recurring: { interval: 'month', interval_count: 1 } } }] } };
 }
 const evt = (type, object, created = nowS(), id = uniq('evt')) => ({ id, type, created, data: { object } });
 const hook = (event) => billing.webhook({ rawBody: Buffer.from(JSON.stringify(event)), headers: { 'stripe-signature': 'mock' } });
@@ -84,7 +84,7 @@ before(async () => {
   process.env.STRIPE_SECRET_KEY = 'sk_test_mockonly';
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_mockonly';
   process.env.STRIPE_PRICE_MONTHLY = 'price_month';
-  process.env.STRIPE_PRICE_YEARLY = 'price_year';
+  process.env.STRIPE_PRICE_PROGRAM = 'price_program';
   process.env.INTERNAL_API_KEY = 'billing-test-internal';
   delete process.env.PAYWALL_ENABLED;
   mongoose = require('mongoose'); jwt = require('jsonwebtoken');
@@ -110,8 +110,10 @@ before(async () => {
   app.use('/api/v1/settings', require('../src/routes/userSettingsRoutes'));
   app.use('/api/v1/admin/subscriptions', require('../src/routes/adminSubscriptionRoutes'));
   app.use(require('../src/middleware/errorHandler'));
-  await new Promise((r) => { server = app.listen(8022, '127.0.0.1', r); });
-  base = 'http://127.0.0.1:8022/api/v1';
+  // Ephemeral port: 8022 is Scout Ops' live port on the dev VM, and a
+  // fixed port makes the suite hang wherever something else holds it.
+  await new Promise((r) => { server = app.listen(0, '127.0.0.1', r); });
+  base = `http://127.0.0.1:${server.address().port}/api/v1`;
   ({ user: coach, token: coachToken } = await makeUser('diana', { role: 'coach' }));
 });
 after(async () => {
@@ -121,15 +123,17 @@ after(async () => {
 });
 
 maybe('trial: new user both plans, card always; returning user none; active guard', async () => {
-  for (const plan of ['monthly', 'yearly']) {
+  for (const plan of ['monthly', 'program']) {
     const { user } = await makeUser(`new${plan}`);
     const out = await billing.checkout(user, plan);
     const p = mock.checkouts.at(-1);
-    assert.equal(out.trialDays, 7);
-    assert.equal(p.subscription_data.trial_period_days, 7);
+    // The 7-day trial is App-tier only (Jake, 2026-12-19): Society
+    // charges on signup, no trial_period_days at all.
+    assert.equal(out.trialDays, plan === 'monthly' ? 7 : 0);
+    assert.equal(p.subscription_data.trial_period_days, plan === 'monthly' ? 7 : undefined);
     assert.equal(p.payment_method_collection, 'always');
     assert.equal(p.allow_promotion_codes, false);
-    assert.equal(p.line_items[0].price, plan === 'monthly' ? 'price_month' : 'price_year');
+    assert.equal(p.line_items[0].price, plan === 'monthly' ? 'price_month' : 'price_program');
   }
   const { user } = await makeUser('returning');
   await billing.syncSubscription(subObj(uniq('sub'), user, { status: 'canceled', periodEnd: nowS() - DAY }));
@@ -183,11 +187,11 @@ maybe('webhooks: out-of-order ignored, plan switch by price, duplicate, unknown 
   const old = await hook(evt('customer.subscription.deleted', subObj(id, user, { status: 'canceled' }), t0));
   assert.equal(old.ignored, 'out-of-order event');
   assert.equal((await Subscription.findOne({ stripeSubscriptionId: id })).status, 'active');
-  // Portal switch to yearly: price beats stale metadata plan=monthly.
-  const ev = evt('customer.subscription.updated', subObj(id, user, { price: 'price_year', metaPlan: 'monthly' }), t0 + 200);
+  // Portal switch to the program tier: price beats stale metadata plan=monthly.
+  const ev = evt('customer.subscription.updated', subObj(id, user, { price: 'price_program', metaPlan: 'monthly' }), t0 + 200);
   await hook(ev);
   const sub = await Subscription.findOne({ stripeSubscriptionId: id }).lean();
-  assert.equal(sub.plan, 'yearly'); assert.equal(sub.amount, 5000); assert.equal(sub.interval, 'year');
+  assert.equal(sub.plan, 'program'); assert.equal(sub.amount, 9900); assert.equal(sub.interval, 'month');
   assert.equal((await hook(ev)).duplicate, true);
   // Checkout session with subscription as a STRING (mocked retrieve).
   const { user: co } = await makeUser('checkoutstr');
@@ -306,7 +310,7 @@ maybe('coupons: newUsersOnly, Stripe-active block, 1yr, expiry then trial still 
   await Redemption.updateMany({ userId: user._id }, { freeUntil: new Date(Date.now() - 1000) });
   const s = await billing.status(await fresh(user));
   assert.equal(s.isActive, false); assert.equal(s.trialEligible, true);
-  const out = await billing.checkout(await fresh(user), 'yearly');
+  const out = await billing.checkout(await fresh(user), 'monthly');
   assert.equal(out.trialDays, 7);
   assert.equal(mock.checkouts.at(-1).subscription_data.trial_period_days, 7);
   assert.equal(mock.checkouts.at(-1).payment_method_collection, 'always');
@@ -423,10 +427,10 @@ maybe('registration payment: checkout trial+card, abandoned locked, resume, veri
     const login = await call('POST', '/auth/login', { body: { email: 'payflow@test.local', password: 'test-pass-1' } });
     assert.equal(login.status, 200, login.text); token = login.json.data.accessToken;
     assert.equal((await call('GET', '/meals', { token })).status, 402);
-    assert.equal((await call('POST', '/billing/checkout', { token, body: { plan: 'yearly' } })).status, 200);
+    assert.equal((await call('POST', '/billing/checkout', { token, body: { plan: 'program' } })).status, 200);
     // Success BEFORE webhook: server verifies the session with Stripe.
     const user = await User.findOne({ email: 'payflow@test.local' });
-    const sub = subObj(uniq('sub'), user, { status: 'trialing', price: 'price_year',
+    const sub = subObj(uniq('sub'), user, { status: 'trialing', price: 'price_program',
       trialStart: nowS(), trialEnd: nowS() + 7 * DAY });
     mock.sessions.set('cs_test_payflow', { id: 'cs_test_payflow', status: 'complete',
       client_reference_id: String(user._id), metadata: { userId: String(user._id) }, subscription: sub });

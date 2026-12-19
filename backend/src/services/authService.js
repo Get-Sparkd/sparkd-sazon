@@ -120,6 +120,10 @@ const registerUser = async (userData, requestMeta) => {
     try { await redeemCoupon(user, coupon.code, { source: 'registration' }); }
     catch (err) { await User.findByIdAndDelete(user._id); throw err; } // lost a race: no half account
   }
+  // Everfit bundle: a signal may have arrived for this email before the
+  // account existed (they pay Diana in Everfit first). Link it now so
+  // entitlement routes them past payment like a coupon/coach account.
+  await require('./bundleService').linkPendingForUser(user);
   const accessToken = generateAccessToken(user._id);
   const refreshToken = generateRefreshToken(user._id);
   user.refreshTokens.push({ token: refreshToken });

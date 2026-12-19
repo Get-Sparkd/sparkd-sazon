@@ -122,7 +122,8 @@ exceptions in docs/mcp-diana.md). Clients never see drafts
 
 ### Defaults
 
-- Pricing (Jake, 2026-12-10): **$5/month or $50/year via Stripe**, a 7-day
+- Pricing (Jake, 2026-12-19): **two monthly tiers via Stripe — $21/month Sparkd Sazón App,
+  $99/month Sparkd Society (App + workouts, community, coaching)**, a 7-day
   card-required trial for new subscribers (once per user) and coach coupons
   in our own DB. Locally the gate is **OFF** so dev/demo stay open.
 - Meal weights **25 / 30 / 30 / 7.5** (breakfast/lunch/dinner/snack),
@@ -241,7 +242,7 @@ npm run build   # repo root; Vite production build
 
 ## Subscriptions, trial and coupons (Stripe, mobile web)
 
-$5/month or $50/year. **New subscribers get a 7-day trial on either plan**
+$21/month (Sparkd Sazón App) or $99/month (Sparkd Society). **New App-tier subscribers get a 7-day free trial** (Society charges on signup)
 (`trial_period_days=7`, `payment_method_collection=always` — card required
 up front, auto-renews unless cancelled; once per user: `trialUsed` or any
 prior subscription means no trial). Hosted Stripe Checkout (no card data
@@ -254,7 +255,7 @@ while active/trialing (cancel-at-period-end keeps access to period end;
 customer without resetting the trial, and `POST /api/v1/billing/resync`
 re-reads your own subscriptions after a missed webhook. **Registration includes payment** (like Nutra
 Vida's account -> subscribe): step 1 account (referral/coupon/phone/
-marketing), step 2 plan ($5/month or $50/year, 7 days free, card required,
+marketing), step 2 plan ($21 Sparkd Sazón App or $99 Sparkd Society, App tier 7 days free, card required,
 auto-renews) -> Stripe Checkout -> Set up my day. A coupon (incl. lifetime)
 skips Stripe; coach bypasses. Abandoned/canceled Checkout leaves the account
 locked to the finish-payment screen on login (resume, coupon, or sign out);
@@ -288,7 +289,7 @@ Stripe checkout is blocked, so they are never charged by mistake.
 
 Stripe dashboard setup (test mode first — same steps, test keys/prices):
 
-1. Product "Spark'd Sazon" with two recurring prices: $5/month, $50/year.
+1. Products in Stripe: "Sparkd Sazón App" $21/month and "Sparkd Society" $99/month. Their price IDs are committed as code defaults in services/stripeBilling.js (panel/env override).
    The trial is set per Checkout session in code — do not add a trial to
    the prices themselves.
 2. Webhook endpoint `https://<api-host>/api/v1/billing/webhook`, events:
@@ -309,7 +310,7 @@ Stripe dashboard setup (test mode first — same steps, test keys/prices):
    (`/api/v1/billing/stripe-settings`, coach-only): each ID is verified
    against Stripe before saving (must exist, be active and recurring, and
    bill every 1 month / 1 year respectively; an amount/currency other than
-   $5/$50 USD saves with a warning, and with no secret key configured yet a
+   the intended USD amount saves with a warning, and with no secret key configured yet a
    well-formed ID saves unverified). A saved ID overrides env and applies
    immediately, no restart; clearing it returns to the optional
    `STRIPE_PRICE_MONTHLY` / `STRIPE_PRICE_YEARLY` env fallback. Changing a

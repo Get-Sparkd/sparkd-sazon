@@ -15,10 +15,10 @@ import {
  * server env; clearing the field (and saving) falls back to the env.
  */
 
-type PlanKey = 'monthly' | 'yearly';
-const PLANS: Array<{ key: PlanKey; label: string; bodyKey: 'monthlyPriceId' | 'yearlyPriceId' }> = [
-  { key: 'monthly', label: 'Monthly', bodyKey: 'monthlyPriceId' },
-  { key: 'yearly', label: 'Yearly', bodyKey: 'yearlyPriceId' },
+type PlanKey = 'monthly' | 'program';
+const PLANS: Array<{ key: PlanKey; label: string; bodyKey: 'monthlyPriceId' | 'programPriceId' }> = [
+  { key: 'monthly', label: 'Sparkd Sazón App — $21/month', bodyKey: 'monthlyPriceId' },
+  { key: 'program', label: 'Sparkd Society — $99/month', bodyKey: 'programPriceId' },
 ];
 /** undefined = not checked (or edited since); null = checked, nothing to verify. */
 type Checked = { [K in PlanKey]: StripePriceVerification | null | undefined };
@@ -36,7 +36,7 @@ function SourceBadge({ source }: { source: StripePriceSetting['source'] }) {
     <span className={`rounded-full text-[11px] font-black uppercase tracking-wide px-2.5 py-1 ${
       source ? 'bg-[var(--sazon-taupe-soft)] text-[var(--sazon-burgundy)]' : 'bg-amber-100 text-amber-800'
     }`}>
-      {source === 'app' ? 'Set in app' : source === 'env' ? 'From server env' : 'Not set'}
+      {source === 'app' ? 'Set in app' : source === 'env' ? 'From server env' : source === 'default' ? 'Built-in default' : 'Not set'}
     </span>
   );
 }
@@ -75,7 +75,8 @@ function VerificationResult({ result }: { result: StripePriceVerification | null
 
 export function CoachStripeSettings() {
   const [settings, setSettings] = useState<StripeSettings | null>(null);
-  const [fields, setFields] = useState<Record<PlanKey, string>>({ monthly: '', yearly: '' });
+  const [fields, setFields] = useState<Record<PlanKey, string>>({ monthly: '', program: '' });
+  const [linkFields, setLinkFields] = useState<Record<PlanKey, string>>({ monthly: '', program: '' });
   const [checked, setChecked] = useState<Checked | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +85,8 @@ export function CoachStripeSettings() {
 
   const apply = useCallback((s: StripeSettings) => {
     setSettings(s);
-    setFields({ monthly: s.prices.monthly.appPriceId ?? '', yearly: s.prices.yearly.appPriceId ?? '' });
+    setFields({ monthly: s.prices.monthly.appPriceId ?? '', program: s.prices.program.appPriceId ?? '' });
+    setLinkFields({ monthly: s.paymentLinks.monthly.appUrl ?? '', program: s.paymentLinks.program.appUrl ?? '' });
   }, []);
   const load = useCallback(() => {
     setLoadError(null);
@@ -109,10 +111,12 @@ export function CoachStripeSettings() {
       // Both fields every time: empty clears the app value (env takes over).
       const { verification, ...saved } = await subscriptionService.updateStripeSettings({
         monthlyPriceId: fields.monthly.trim() || null,
-        yearlyPriceId: fields.yearly.trim() || null,
+        programPriceId: fields.program.trim() || null,
+        paymentLinkMonthly: linkFields.monthly.trim() || null,
+        paymentLinkProgram: linkFields.program.trim() || null,
       });
       apply(saved); setChecked(verification);
-      if (verification.monthly?.warning || verification.yearly?.warning) {
+      if (verification.monthly?.warning || verification.program?.warning) {
         toast.warning('Stripe price IDs saved — check the warnings below.');
       } else toast.success('Stripe price IDs saved.');
     } catch (e) {
@@ -126,7 +130,7 @@ export function CoachStripeSettings() {
     try {
       // IDs typed above; a blank field is omitted, so the server checks
       // whichever ID is in use for that plan.
-      const body: Partial<Record<'monthlyPriceId' | 'yearlyPriceId', string>> = {};
+      const body: Partial<Record<'monthlyPriceId' | 'programPriceId', string>> = {};
       PLANS.forEach(({ key, bodyKey }) => { if (fields[key].trim()) body[bodyKey] = fields[key].trim(); });
       setChecked(await subscriptionService.testStripeSettings(body));
     } catch (e) {
@@ -205,12 +209,59 @@ export function CoachStripeSettings() {
                         ? <>Clearing this field and saving falls back to the server env (<span className="font-mono break-all">{p.envPriceId}</span>).</>
                         : p.envPriceId
                           ? 'This field is empty, so the server env ID above is in use. Enter an ID here to override it.'
-                          : 'No server env fallback — the ID set here is the only one.'}
+                          : p.appPriceId
+                            ? 'This field is the ID in use.'
+                            : <>No app or env ID — the built-in default (<span className="font-mono break-all">{p.defaultPriceId}</span>) is in use.</>}
                     </p>
                     {checked && checked[key] !== undefined && <VerificationResult result={checked[key] ?? null} />}
                   </div>
                 );
               })}
+            </div>
+
+            <div className="border-t border-[var(--sazon-border)] pt-4 space-y-3">
+              <p className="text-sm text-[var(--sazon-muted)] leading-relaxed">
+                <strong className="text-[var(--sazon-espresso)]">Payment Links</strong> — the shareable
+                buy.stripe.com pages for each tier (a second way in, if you ever send a client the link
+                directly; checkout above is the normal path). Purchases through a link are matched to
+                the client's account by the email they pay with.
+              </p>
+              <div className="grid gap-5 md:grid-cols-2">
+                {PLANS.map(({ key, label }) => {
+                  const l = settings.paymentLinks[key];
+                  return (
+                    <div key={key} className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor={`paylink-${key}`} className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-muted)]">
+                          {label} link
+                        </label>
+                        <SourceBadge source={l.source} />
+                      </div>
+                      <Input id={`paylink-${key}`} value={linkFields[key]}
+                        onChange={(e) => setLinkFields((f) => ({ ...f, [key]: e.target.value }))}
+                        placeholder={l.defaultUrl}
+                        autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                        className="bg-white border-[var(--sazon-border)] h-11 rounded-[14px] font-mono text-sm min-w-0" />
+                      <p className="text-sm text-[var(--sazon-muted)] break-all">
+                        In use now: <span className="font-mono text-[13px] text-[var(--sazon-espresso)]">{l.url}</span>
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+              {settings.pricePlanMap.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-black uppercase tracking-widest text-[var(--sazon-muted)]">
+                    Learned price → tier matches (from link purchases)
+                  </p>
+                  {settings.pricePlanMap.map((e) => (
+                    <p key={e.id} className="text-sm text-[var(--sazon-muted)]">
+                      <span className="font-mono text-[13px] break-all">{e.id}</span>
+                      {' → '}{e.plan === 'program' ? 'Sparkd Society' : 'Sparkd Sazón App'}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
 
             {error && (
@@ -220,7 +271,7 @@ export function CoachStripeSettings() {
             )}
             <div className="flex flex-wrap gap-2">
               <Button disabled={Boolean(busy)} onClick={() => void save()}>
-                {busy === 'save' ? 'Saving…' : 'Save price IDs'}
+                {busy === 'save' ? 'Saving…' : 'Save billing settings'}
               </Button>
               <Button variant="outline" disabled={Boolean(busy)} onClick={() => void test()}>
                 {busy === 'test' ? 'Testing…' : 'Test connection & prices'}

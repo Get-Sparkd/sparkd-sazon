@@ -17,6 +17,7 @@ const insights = require('./insights');
 const foodLookup = require('./foodLookup');
 const ingredientsSvc = require('../services/sazon/ingredients');
 const coupons = require('../services/couponService');
+const bundleSvc = require('../services/bundleService');
 const { toToolError, errorPayload, ToolError } = require('./errors');
 const { audit } = require('./audit');
 
@@ -34,7 +35,8 @@ publishing, replacing a live dish, coupons and client insights are all MCP
 tools. Never send Diana to the coach control panel for routine menu work,
 and never tell her something cannot be added: if a tool refuses, its error
 names the next tool or the one fact to ask her for. The only panel-only
-things are the Stripe monthly/yearly price IDs and secrets — those stay with
+things are the Stripe App-only/program price IDs, the Everfit bundle
+price/product IDs and secrets — those stay with
 Diana/Jake in the panel; say so plainly if asked, everything else is yours.
 
 ## Menus
@@ -146,6 +148,16 @@ photo; a complete dish is already on the menu at the top, so one question max an
 - clients_needing_attention is plain record checks with evidence, not a
   health judgement. Present it that way.
 - Client data is Diana's business data: do not repeat it anywhere else.
+
+## Everfit bundle membership
+- Diana's Everfit members get Sazon free while their Everfit subscription
+  is active; Stripe (or a Zapier signal) flips it automatically by email.
+  list_bundle_members shows who has it, who is pending registration, and
+  where each record came from.
+- grant_bundle_access / revoke_bundle_access are the manual overrides for
+  exceptions (a member who paid outside Stripe, a refund). Confirm with
+  Diana before revoking. The Everfit bundle price/product IDs themselves
+  are panel-only, like the Sazon Stripe price IDs.
 
 ## Example flow — "add three dinners"
 1. get_menu (lunch_dinners) to see what is already on.
@@ -387,7 +399,7 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
     'upsert_ingredient_catalog', 'update_recipe', 'publish_recipe',
     'unpublish_recipe', 'reorder_menu', 'update_menu', 'import_recipes',
     'remove_recipe_photo', 'upload_recipe_photo_base64',
-    'update_coupon', 'deactivate_coupon',
+    'update_coupon', 'deactivate_coupon', 'grant_bundle_access', 'revoke_bundle_access',
   ]);
   const OPEN_WORLD = new Set(['lookup_branded_food', 'add_recipe_from_screenshot', 'upload_recipe_photo_from_url']);
   const tool = (name, kind, config, fn) => {
@@ -811,6 +823,25 @@ function createMcpServer(auth, { transport = 'http' } = {}) {
     description: 'Who redeemed coupons (one coupon, or all): client, code, when, free-until (or lifetime), source.',
     inputSchema: { couponId: id('Coupon id from list_coupons').optional() },
   }, async (a) => ({ redemptions: await coupons.listRedemptions(a.couponId) }));
+
+  // ── Everfit bundle membership (free while the Everfit sub is active) ────
+  tool('list_bundle_members', 'read', {
+    title: 'List Everfit bundle members',
+    description: 'Clients whose Sazon access comes from Diana\'s Everfit membership: email, bundle status, whether access is on, period end, source (stripe_webhook / zapier / manual), and whether the Sazon account is linked yet (pending = they pay in Everfit but have not registered in Sazon).',
+    inputSchema: {},
+  }, async () => ({ members: await bundleSvc.listMembers() }));
+
+  tool('grant_bundle_access', 'write', {
+    title: 'Grant bundle access by email',
+    description: 'Manually give an Everfit bundle client free Sazon access by email (works before they register — it links when they sign up with that email). Use for fixes and exceptions; normally Stripe/Zapier signals do this automatically. A later Stripe signal can still correct it.',
+    inputSchema: { email: z.string().trim().email() },
+  }, (a) => bundleSvc.grantBundle(a.email));
+
+  tool('revoke_bundle_access', 'write', {
+    title: 'Revoke bundle access by email',
+    description: 'Manually end an Everfit bundle client\'s free Sazon access by email, effective now. Their account and data stay; the normal paywall returns ($21/month App only or $99/month full program). Use when a membership ended outside Stripe (refund, comp dispute). Confirm with Diana first.',
+    inputSchema: { email: z.string().trim().email() },
+  }, (a) => bundleSvc.revokeBundle(a.email));
 
   // ── Resources & prompts ────────────────────────────────────────────────────
   server.registerResource('coach-guide', 'sazon://coach/guide', {

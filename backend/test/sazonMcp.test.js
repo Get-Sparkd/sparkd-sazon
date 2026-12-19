@@ -161,11 +161,11 @@ maybe('protocol: tools, resources, prompts, instructions', async () => {
     'create_recipe_photo_upload_url',
     'deactivate_coupon', 'delete_draft_recipe', 'duplicate_recipe', 'get_client_days',
     'get_client_progress', 'get_client_summary', 'get_food', 'get_menu',
-    'get_menu_analytics', 'get_recipe', 'get_recipe_photo_status', 'get_user_overview',
-    'import_recipes', 'list_clients', 'list_coupon_redemptions', 'list_coupons',
+    'get_menu_analytics', 'get_recipe', 'get_recipe_photo_status', 'get_user_overview', 'grant_bundle_access',
+    'import_recipes', 'list_bundle_members', 'list_clients', 'list_coupon_redemptions', 'list_coupons',
     'list_recipes', 'lookup_branded_food',
     'preview_recipe_scaling', 'publish_recipe', 'remove_recipe_photo', 'reorder_menu',
-    'replace_recipe', 'search_foods', 'search_ingredients', 'unpublish_recipe',
+    'replace_recipe', 'revoke_bundle_access', 'search_foods', 'search_ingredients', 'unpublish_recipe',
     'update_coupon', 'update_food', 'update_menu', 'update_recipe',
     'upload_recipe_photo_base64', 'upload_recipe_photo_from_url', 'upsert_ingredient_catalog', 'validate_ingredient_completeness',
     'validate_recipe',
@@ -411,7 +411,7 @@ maybe('stdio smoke: same server, local transport', async () => {
     stderr: 'pipe',
   }));
   try {
-    assert.equal((await stdio.listTools()).tools.length, 45);
+    assert.equal((await stdio.listTools()).tools.length, 48);
     const res = await stdio.callTool({ name: 'get_menu', arguments: { tab: 'snacks' } });
     assert.equal(JSON.parse(res.content[0].text).tabs.snacks.onMenu.length, 1);
   } finally {

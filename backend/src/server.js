@@ -24,6 +24,7 @@ const foodRoutes = require('./routes/foodRoutes');
 const adminSubscriptionRoutes = require('./routes/adminSubscriptionRoutes');
 const sazonRoutes = require('./routes/sazonRoutes');
 const billingRoutes = require('./routes/billingRoutes');
+const integrationRoutes = require('./routes/integrationRoutes');
 const mcpRoutes = require('./mcp/http');
 
 // Initialize Express app
@@ -138,6 +139,7 @@ app.use(`/api/${API_VERSION}/my-recipes`, myRecipeRoutes);
 app.use(`/api/${API_VERSION}/settings`, userSettingsRoutes);
 app.use(`/api/${API_VERSION}/foods`, foodRoutes);
 app.use(`/api/${API_VERSION}/billing`, billingRoutes);
+app.use(`/api/${API_VERSION}/integrations`, integrationRoutes);
 app.use(`/api/${API_VERSION}/admin/subscriptions`, adminSubscriptionRoutes);
 
 // 404 handler

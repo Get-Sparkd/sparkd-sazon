@@ -135,7 +135,7 @@ export function EULA() {
         <Section title="4. Subscriptions">
           <Sub>4.1 Paid Features</Sub>
           <P>
-            Spark'd Sazon is offered as an auto-renewing Stripe subscription at $7 USD/month. The price shown at Stripe Checkout applies.
+            Spark'd Sazon is offered as an auto-renewing Stripe subscription at $21 USD/month (App only) or $99 USD/month (App + workouts, community, coaching). The price shown at Stripe Checkout applies.
           </P>
           <Sub>4.2 Subscriptions</Sub>
           <P>

@@ -25,4 +25,6 @@ router.put('/stripe-settings', protect, requireCoach,
 router.post('/stripe-settings/test', protect, requireCoach,
   handle((req) => billing.testStripeSettings(req.body || {})));
 router.use('/coupons', couponRoutes);
+// Coach-only Everfit bundle membership (identifiers, roster, sync).
+router.use('/bundle', require('./bundleRoutes'));
 module.exports = router;

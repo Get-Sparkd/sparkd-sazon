@@ -423,7 +423,7 @@ maybe('stripe: signed idempotent webhook is entitlement; coach bypasses', async 
     assert.equal((await call('GET', '/sazon/setup', { token })).status, 402);
     assert.equal((await call('GET', '/sazon/coach/recipes', { token: coachToken })).status, 200);
     const cfg = (await call('GET', '/billing/config', { token })).json.data;
-    assert.deepEqual(cfg.plans.map((p) => p.intended), ['$5', '$50']);
+    assert.deepEqual(cfg.plans.map((p) => p.intended), ['$21', '$99']);
     const Stripe = require('stripe');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
     const send = (id, status) => {
