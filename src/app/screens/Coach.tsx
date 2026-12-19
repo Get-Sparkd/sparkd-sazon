@@ -10,6 +10,7 @@ import { Textarea } from '../components/ui/textarea';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { CoachCoupons } from '../components/CoachCoupons';
 import { CoachStripeSettings } from '../components/CoachStripeSettings';
+import { CoachBundle } from '../components/CoachBundle';
 import {
   BrandLockup, CARD, EmptyCard, ErrorState, LoadingState, MacroLine, MacroNumbers, RecipePhoto,
   SLOT_LABELS, SLOT_PLURALS, fitLabel, fmtAmount, r0,
@@ -126,6 +127,8 @@ export function CoachRecipes() {
         <CoachCoupons />
 
         <CoachStripeSettings />
+
+        <CoachBundle />
 
         {loading ? <LoadingState label="Loading your recipes…" />
         : error ? <ErrorState message={error} onRetry={() => void load()} />

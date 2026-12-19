@@ -78,7 +78,7 @@ function clientFilter(extra = {}) {
 }
 
 // Explicit allowlist — a new sensitive User field can never leak by default.
-const CLIENT_FIELDS = '_id tenantId email firstName lastName isActive createdAt lastLogin lastDailyActiveDate trialUsed referralCode referredBy socialLinks.instagram phoneNumber marketingConsent.texts.optedIn marketingConsent.texts.phoneNumber marketingConsent.emailOptedOut';
+const CLIENT_FIELDS = '_id tenantId email firstName lastName isActive createdAt lastLogin lastDailyActiveDate trialUsed referralCode referredBy socialLinks.instagram phoneNumber marketingConsent.texts.optedIn marketingConsent.texts.phoneNumber marketingConsent.emailOptedOut bundle.status bundle.currentPeriodEnd bundle.cancelAtPeriodEnd bundle.source';
 
 const loadClients = (extra) => User.find(clientFilter(extra)).select(CLIENT_FIELDS).lean();
 
@@ -217,7 +217,7 @@ async function subscriptionsByUser(clients) {
   const by = (rows) => rows.reduce((m, r) => m.set(String(r.userId), [...(m.get(String(r.userId)) || []), r]), new Map());
   const [sBy, gBy] = [by(subs), by(grants)];
   return new Map(clients.map((c) => [String(c._id),
-    entitlementFrom({ role: 'client', subscriptions: sBy.get(String(c._id)) || [], grants: gBy.get(String(c._id)) || [] })]));
+    entitlementFrom({ role: 'client', subscriptions: sBy.get(String(c._id)) || [], grants: gBy.get(String(c._id)) || [], bundle: c.bundle || null })]));
 }
 
 const subscriptionView = (client, ent) => ({
@@ -228,8 +228,10 @@ const subscriptionView = (client, ent) => ({
   trialEnd: ent?.subscription?.trialEnd || null,
   trialUsed: Boolean(client.trialUsed),
   hasAccess: Boolean(ent?.billingActive),
-  accessSource: ent?.stripeActive ? 'stripe' : ent?.coupon ? 'coupon' : null,
+  accessSource: ent?.stripeActive ? 'stripe' : ent?.bundleActive ? 'bundle' : ent?.coupon ? 'coupon' : null,
   coupon: ent?.coupon ? { code: ent.coupon.code, freeUntil: ent.coupon.freeUntil, lifetime: Boolean(ent.coupon.lifetime) } : null,
+  bundle: ent?.bundle ? { status: ent.bundle.status, currentPeriodEnd: ent.bundle.currentPeriodEnd || null,
+    cancelAtPeriodEnd: Boolean(ent.bundle.cancelAtPeriodEnd), source: ent.bundle.source || null } : null,
 });
 
 /**

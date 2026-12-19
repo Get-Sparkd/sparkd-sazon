@@ -11,7 +11,7 @@ const schema = new mongoose.Schema({
   stripeCustomerId: { type: String, index: true },
   stripeSubscriptionId: { type: String },
   stripePriceId: { type: String },
-  plan: { type: String, enum: ['monthly', 'yearly', null], default: null },
+  plan: { type: String, enum: ['monthly', 'program', null], default: null },
   status: { type: String, enum: STRIPE_STATUSES, default: 'incomplete' }, // Stripe's 8, verbatim
   currentPeriodStart: Date,
   currentPeriodEnd: Date,

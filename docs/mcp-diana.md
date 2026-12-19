@@ -108,7 +108,17 @@ never burns the 7-day trial):
 | `update_coupon` / `deactivate_coupon` | Edit limits/window, or stop new redemptions (grants are never revoked) |
 | `list_coupon_redemptions` | Who redeemed what, free-until or lifetime |
 
-45 tools total. Plus server instructions, resources (`sazon://coach/guide`,
+Everfit bundle membership (free Sazon while the client's Everfit
+subscription is active; normally automatic via Stripe/Zapier signals —
+these tools are the roster view and the manual overrides):
+
+| Tool | What it does |
+| --- | --- |
+| `list_bundle_members` | Who has bundle access: status, access on/off, period end, source, linked vs pending registration |
+| `grant_bundle_access` | Manually give bundle access by email (links at registration if they have no account yet) |
+| `revoke_bundle_access` | Manually end bundle access by email; the normal paywall returns ($21 Sparkd Sazón App / $99 Sparkd Society), account and data stay |
+
+48 tools total. Plus server instructions, resources (`sazon://coach/guide`,
 `sazon://coach/schema`) and prompts (`update_the_menu`,
 `import_recipe_batch`, `weekly_client_check`).
 
@@ -162,7 +172,7 @@ never burns the 7-day trial):
   own auth response never names their referrer.
 - Client data never exposed by these tools: passwords/hashes, auth or push tokens, Stripe customer /
   subscription / price IDs, receipts, device IDs, location. Subscription is
-  status + plan (monthly/yearly) + period end only.
+  status + plan (Sparkd Sazón App / Sparkd Society) + period end only.
 - Every tool call is audit-logged (coach, token id, tool, read/write,
   success, target record id, duration — **no arguments or client payloads**),
   kept 365 days.
@@ -412,7 +422,7 @@ Clients — the weekly check:
   evidence), and which dishes got picked most and least."
 - "How is Ana doing over the last month — days completed, adherence trend,
   and is she using the planner?"
-- "Who's on monthly vs yearly, and whose subscription is past due?"
+- "Who's on the app tier vs Sparkd Society, and whose subscription is past due?"
 
 Coupons:
 

@@ -172,7 +172,7 @@ export function TermsAndConditions() {
           <p style={{ fontWeight: 700, color: 'var(--sazon-burgundy)', fontSize: 15, margin: '0 0 8px' }}>4.1 Subscription Plans</p>
           <P>
             Spark'd Sazon is offered as an auto-renewing Stripe subscription at
-            <strong> $7 USD/month</strong>. The price shown at Stripe Checkout applies.
+            <strong> $21 USD/month (App only)</strong> or <strong>$99 USD/month (App + workouts, community, coaching)</strong>. The price shown at Stripe Checkout applies.
           </P>
           <p style={{ fontWeight: 700, color: 'var(--sazon-burgundy)', fontSize: 15, margin: '0 0 8px' }}>4.2 Billing</p>
           <P>

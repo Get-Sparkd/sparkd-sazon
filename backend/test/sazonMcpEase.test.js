@@ -34,7 +34,7 @@ test('annotations: every tool titled and hinted, reads auto-allowable', async ()
   await Promise.all([server.connect(a), client.connect(b)]);
   try {
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 45);
+    assert.equal(tools.length, 48);
     for (const t of tools) {
       assert.ok(t.title || t.annotations?.title, `${t.name} has a human title`);
       for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
@@ -43,7 +43,7 @@ test('annotations: every tool titled and hinted, reads auto-allowable', async ()
     }
     const by = Object.fromEntries(tools.map((t) => [t.name, t.annotations]));
     for (const read of ['get_menu', 'search_foods', 'get_recipe', 'list_clients',
-      'lookup_branded_food', 'get_recipe_photo_status', 'list_coupons']) {
+      'lookup_branded_food', 'get_recipe_photo_status', 'list_coupons', 'list_bundle_members']) {
       assert.equal(by[read].readOnlyHint, true, read);
       assert.equal(by[read].destructiveHint, false, read);
     }

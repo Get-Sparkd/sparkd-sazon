@@ -480,7 +480,7 @@ function WebRegister() {
               {t('register.subtitle')}
             </p>
             {paymentStep && (
-              <p className="text-xs text-gray-500 mt-2">Next: choose monthly or yearly — the exact price is shown before checkout. First 7 days free, card required, auto-renews unless canceled. A coupon below skips payment.</p>
+              <p className="text-xs text-gray-500 mt-2">Next: choose App only or the full program with Diana — the exact price is shown before checkout. First 7 days free, card required, auto-renews unless canceled. A coupon below skips payment.</p>
             )}
           </motion.div>
 

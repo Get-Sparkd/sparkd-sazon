@@ -24,7 +24,7 @@ export function Resubscribe({ registration = false }: { registration?: boolean }
   const [params] = useSearchParams();
   const { logout, user } = useAuth();
   const [config, setConfig] = useState<BillingConfig | null>(null);
-  const [selected, setSelected] = useState<'monthly' | 'yearly'>('monthly');
+  const [selected, setSelected] = useState<'monthly' | 'program'>('monthly');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<SubscriptionStatus | null>(null);
   const [code, setCode] = useState('');
@@ -105,7 +105,7 @@ export function Resubscribe({ registration = false }: { registration?: boolean }
               ? 'Your account is created. Add payment to finish — or redeem a coupon below, no card needed.'
               : "Pick what sounds good. We'll take care of the portions."}
           </p>
-          {trial && <p className="text-sm font-bold text-[var(--sazon-burgundy)] mt-3">First 7 days free — card required, then it auto-renews. Cancel anytime.</p>}
+          {trial && (config?.plans.find((p) => p.id === selected)?.trialDays ?? 0) > 0 && <p className="text-sm font-bold text-[var(--sazon-burgundy)] mt-3">First 7 days free — card required, then it auto-renews. Cancel anytime.</p>}
           {params.get('canceled') && <p className="text-sm font-semibold text-amber-700 mt-3">Checkout canceled — nothing was charged. Your account is saved; finish whenever you're ready.</p>}
           {config?.testMode && <p className="text-xs font-extrabold uppercase tracking-widest text-amber-700 mt-3">Stripe test mode</p>}
         </div>
@@ -137,7 +137,8 @@ export function Resubscribe({ registration = false }: { registration?: boolean }
             <button key={plan.id} type="button" disabled={!plan.available}
               onClick={() => setSelected(plan.id)} aria-pressed={selected === plan.id}
               className={`rounded-[20px] border bg-white p-4 text-left ${!plan.available ? 'opacity-55 border-[var(--sazon-border)]' : selected === plan.id ? 'border-[var(--sazon-espresso)] shadow-[0_10px_24px_rgba(17,17,16,0.08)]' : 'border-[var(--sazon-border)]'}`}>
-              <p className="text-[11px] font-extrabold uppercase tracking-widest text-[var(--sazon-muted)]">{plan.label}</p>
+              <p className="text-[15px] font-extrabold text-[var(--sazon-espresso)] leading-snug">{plan.name}</p>
+              <p className="text-[11px] font-semibold text-[var(--sazon-muted)] mt-0.5">{plan.tagline}</p>
               {plan.available ? (
                 <p className="text-[26px] font-extrabold text-[var(--sazon-espresso)] mt-1">
                   {plan.price}
@@ -145,7 +146,11 @@ export function Resubscribe({ registration = false }: { registration?: boolean }
                 </p>
               ) : <p className="text-[15px] font-bold text-[var(--sazon-muted)] mt-2">Not available yet</p>}
               <p className="text-[11px] text-[var(--sazon-faint)] mt-1">
-                {plan.available ? (trial ? '7 days free, then auto-renews' : 'Auto-renewing') : `${plan.label} isn't set up`}
+                {plan.available
+                  ? (plan.trialDays > 0
+                    ? (trial ? '7 days free, then auto-renews' : 'Auto-renewing')
+                    : 'Billed on signup, then auto-renews')
+                  : `${plan.name} isn't set up`}
               </p>
             </button>
           ))}

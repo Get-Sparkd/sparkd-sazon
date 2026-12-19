@@ -2,19 +2,44 @@ import { apiClient } from './api';
 
 export interface SubscriptionStatus {
   hasSubscription: boolean; status: string; isActive: boolean;
-  source: 'stripe' | 'coupon' | null;
-  provider: 'stripe' | null; plan: 'monthly' | 'yearly' | null;
+  source: 'stripe' | 'bundle' | 'coupon' | null;
+  provider: 'stripe' | null; plan: 'monthly' | 'program' | null;
+  amount: number | null; currency: string | null;
   currentPeriodEnd: string | null; willCancelAtPeriodEnd: boolean;
   trialEnd: string | null; trialUsed: boolean; trialEligible: boolean; trialDays: number;
   coupon: { code: string; freeUntil: string | null; lifetime: boolean } | null;
+  bundle: { status: string; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; source: string | null } | null;
   hasStripeCustomer: boolean;
+}
+/** Coach-only Everfit bundle settings. IDs in full (not secrets); the
+ *  Zapier shared secret is env-only and reported as a boolean. */
+export interface BundleIdSetting {
+  effectiveId: string | null; appId: string | null; envId: string | null;
+  source: 'app' | 'env' | null;
+}
+export interface BundleSettings {
+  price: BundleIdSetting; product: BundleIdSetting;
+  integrationsSecretConfigured: boolean; stripeUsable: boolean;
+}
+export interface BundleMember {
+  email: string; linked: boolean; userId: string | null; name: string | null;
+  status: string; access: boolean;
+  stripeCustomerId: string | null; stripeSubscriptionId: string | null;
+  bundleEmail: string | null; currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean; source: string | null;
+  lastEventAt: string | null; lastSyncedAt: string | null; updatedAt: string;
+}
+export interface BundleSyncSummary {
+  checked: number; turnedOn: number; turnedOff: number; unchanged: number; liveSubscriptions: number;
 }
 export interface BillingConfig {
   configured: boolean; testMode: boolean; publishableKey: string | null; trialDays: number; paywallEnabled: boolean;
   anyAvailable: boolean;
-  plans: Array<{ id: 'monthly' | 'yearly'; label: string; period: string; intended: string;
+  plans: Array<{ id: 'monthly' | 'program'; label: string; name: string; tagline: string;
+    period: string; intended: string;
     price: string | null; amount: number | null; available: boolean;
     reason: 'key_missing' | 'id_missing' | 'inactive' | 'unavailable' | null;
+    paymentLink: string | null; trialDays: number;
     differsFromIntended: boolean }> ;
 }
 export interface Coupon {
@@ -28,11 +53,18 @@ export interface Coupon {
  *  leave the server env, so the stripe block is configured-or-not booleans. */
 export interface StripePriceSetting {
   effectivePriceId: string | null; appPriceId: string | null; envPriceId: string | null;
-  source: 'app' | 'env' | null;
+  defaultPriceId: string | null;
+  source: 'app' | 'env' | 'default' | null;
   expectedAmount: number; expectedCurrency: string; interval: 'month' | 'year';
 }
+export interface PaymentLinkSetting {
+  url: string; appUrl: string | null; envUrl: string | null; defaultUrl: string;
+  source: 'app' | 'env' | 'default';
+}
 export interface StripeSettings {
-  prices: { monthly: StripePriceSetting; yearly: StripePriceSetting };
+  prices: { monthly: StripePriceSetting; program: StripePriceSetting };
+  paymentLinks: { monthly: PaymentLinkSetting; program: PaymentLinkSetting };
+  pricePlanMap: Array<{ id: string; plan: 'monthly' | 'program' }>;
   stripe: {
     secretKeyConfigured: boolean; webhookSecretConfigured: boolean;
     publishableKeyConfigured: boolean; paywallEnabled: boolean; testMode: boolean;
@@ -47,10 +79,14 @@ export interface StripePriceVerification {
   intervalCount: number | null; formattedAmount: string | null; warning: string | null;
 }
 export type StripeVerification = {
-  monthly: StripePriceVerification | null; yearly: StripePriceVerification | null;
+  monthly: StripePriceVerification | null; program: StripePriceVerification | null;
 };
 /** Absent = unchanged; a string sets the app value; null/'' clears it. */
-export interface StripePriceIdsBody { monthlyPriceId?: string | null; yearlyPriceId?: string | null }
+export interface StripePriceIdsBody {
+  monthlyPriceId?: string | null; programPriceId?: string | null;
+  paymentLinkMonthly?: string | null; paymentLinkProgram?: string | null;
+  pricePlanMap?: Record<string, 'monthly' | 'program' | null>;
+}
 export interface CouponRedemption {
   id: string; couponId: string; code: string;
   user: { id: string; email: string; name: string | null } | null;
@@ -71,7 +107,7 @@ function settingsWithVerification(
 export const subscriptionService = {
   getStatus: () => data(apiClient.get<SubscriptionStatus>('/billing/status')),
   getConfig: () => data(apiClient.get<BillingConfig>('/billing/config')),
-  checkout: (plan: 'monthly' | 'yearly', flow?: 'registration') =>
+  checkout: (plan: 'monthly' | 'program', flow?: 'registration') =>
     data(apiClient.post<{ url: string }>('/billing/checkout', { plan, flow })),
   verifySession: (sessionId: string) => data(apiClient.post<SubscriptionStatus>('/billing/verify-session', { sessionId })),
   portal: () => data(apiClient.post<{ url: string }>('/billing/portal')),
@@ -92,6 +128,16 @@ export const subscriptionService = {
   deactivateCoupon: (id: string) => data(apiClient.post<Coupon>(`/billing/coupons/${id}/deactivate`)),
   couponRedemptions: async (id: string) =>
     (await data(apiClient.get<{ redemptions: CouponRedemption[] }>(`/billing/coupons/${id}/redemptions`))).redemptions,
+  // Coach panel — Everfit bundle membership
+  getBundleSettings: () => data(apiClient.get<BundleSettings>('/billing/bundle/settings')),
+  updateBundleSettings: (body: { bundlePriceId?: string | null; bundleProductId?: string | null }) =>
+    data(apiClient.put<BundleSettings>('/billing/bundle/settings', body)),
+  bundleMembers: async () => (await data(apiClient.get<{ members: BundleMember[] }>('/billing/bundle/members'))).members,
+  grantBundle: (email: string) => data(apiClient.post('/billing/bundle/members/grant', { email })),
+  revokeBundle: (email: string) => data(apiClient.post('/billing/bundle/members/revoke', { email })),
+  linkBundle: (pendingEmail: string, userEmail: string) =>
+    data(apiClient.post('/billing/bundle/members/link', { pendingEmail, userEmail })),
+  syncBundle: () => data(apiClient.post<BundleSyncSummary>('/billing/bundle/sync', {})),
 };
 export const fmtBillingDate = (iso: string | null | undefined) => iso
   ? new Date(iso).toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) : null;
