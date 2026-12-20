@@ -8,6 +8,7 @@ const { isRealDateString } = require('../utils/dates');
 const { GridFSBucket } = require('mongodb');
 const { inspectImage, MAX_BASE64_PHOTO_BYTES } = require('../mcp/photos');
 const { isMenuOwner, resolveMenuOwner } = require('./sazon/menuOwner');
+const { compressImage } = require('../utils/compressImage');
 
 /**
  * My Recipes + the logger's fast paths (Jake 2026-12-10).
@@ -175,8 +176,19 @@ function validPhoto(value) {
 const bucket = () => new GridFSBucket(mongoose.connection.db);
 const deletePhotoQuietly = (id) => (id ? bucket().delete(new mongoose.Types.ObjectId(id)).catch(() => {}) : Promise.resolve());
 async function storePhoto(userId, tenantId, photo) {
+  // Compress before storing; photo is mutated so callers that read
+  // photo.contentType after this resolves record the stored (WebP) type.
+  const compressed = await compressImage({
+    buffer: photo.buf,
+    filename: `my-recipe-${userId}-${Date.now()}.${photo.extension}`,
+    contentType: photo.contentType,
+    metadata: { kind: 'my_recipe_photo', userId, tenantId },
+  });
+  photo.buf = compressed.buffer;
+  photo.contentType = compressed.contentType;
+  if (compressed.filename) photo.extension = compressed.filename.split('.').pop();
   return new Promise((resolve, reject) => {
-    const stream = bucket().openUploadStream(`my-recipe-${userId}-${Date.now()}.${photo.extension}`, {
+    const stream = bucket().openUploadStream(compressed.filename, {
       contentType: photo.contentType,
       metadata: { kind: 'my_recipe_photo', userId, tenantId },
     });

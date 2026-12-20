@@ -19,8 +19,7 @@
  * Storage is exactly the coach panel's: GridFS, photoIsCoachUpload=true
  * (a coach upload overrides the static book photo — sazonService
  * photoUrlFor), old referenced file deleted after the new one is saved.
- * There is no image library in backend/package.json (no sharp/jimp), so
- * bytes are stored as sent: format is decided by magic bytes, never by
+ * Format is decided by magic bytes, never by
  * filename or a declared content type, dimensions are parsed from the
  * header and capped, and size is capped under Vercel's ~4.5 MB function
  * payload limit. The tool results tell Claude the resize command when a
@@ -48,6 +47,7 @@ const { STATIC_MENU_PHOTOS } = require('../data/menu/staticPhotos');
 const { publicWebUrl } = require('../config/env');
 const { ToolError, notFound } = require('./errors');
 const { audit } = require('./audit');
+const { compressImage } = require('../utils/compressImage');
 
 // Vercel functions reject request bodies over ~4.5 MB before Express runs.
 // 4 MiB raw leaves room for headers; base64 inflates by 4/3 inside a
@@ -211,6 +211,22 @@ function photoResult(recipe, extra = {}) {
  * whose foods are broken can still get its photo.
  */
 async function storeRecipePhoto(coachId, recipe, buf, info, via) {
+  // Compress before storing; info is updated to the stored (WebP) format
+  // so the recipe's photoContentType and the result below stay truthful.
+  const compressed = await compressImage({
+    buffer: buf,
+    filename: `sazon-recipe-${recipe._id}-${Date.now()}.${info.extension}`,
+    contentType: info.contentType,
+    metadata: { kind: 'sazon_recipe_photo', recipeId: recipe._id, userId: coachId, via },
+  });
+  buf = compressed.buffer;
+  info = {
+    ...info,
+    contentType: compressed.contentType,
+    extension: compressed.filename ? compressed.filename.split('.').pop() : info.extension,
+    width: compressed.width || info.width,
+    height: compressed.height || info.height,
+  };
   const oldFileId = recipe.photoFileId;
   const fileId = await new Promise((resolve, reject) => {
     const stream = bucket().openUploadStream(

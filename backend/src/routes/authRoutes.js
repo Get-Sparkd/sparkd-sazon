@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
 const { GridFSBucket } = require('mongodb');
+const { compressImage } = require('../utils/compressImage');
 const authController = require('../controllers/authController');
 const { protect } = require('../middleware/auth');
 const {
@@ -22,6 +23,7 @@ function getApiBase(req) {
 }
 
 async function uploadToGridFS({ buffer, filename, contentType, metadata }) {
+  ({ buffer, filename, contentType } = await compressImage({ buffer, filename, contentType, metadata }));
   const db = mongoose.connection.db;
   const bucket = new GridFSBucket(db);
   return new Promise((resolve, reject) => {
