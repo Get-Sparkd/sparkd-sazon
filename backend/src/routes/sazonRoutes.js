@@ -11,6 +11,7 @@ const planner = require('../services/sazon/planner');
 const { clientVisibleRecipes } = require('../services/sazon/menuOwner');
 const ingredientsSvc = require('../services/sazon/ingredients');
 const { calculateMacros } = require('../services/sazon/macroCalculator');
+const { compressImage } = require('../utils/compressImage');
 
 /**
  * Spark'd Sazon API (base /api/v1, standard {success, data}).
@@ -158,20 +159,27 @@ router.post('/coach/recipes/:id/photo', upload.single('photo'), handle(async (re
   if (!recipe) throw sazon.httpError(404, 'Recipe not found');
   const bucket = new GridFSBucket(mongoose.connection.db);
   const ext = (req.file.originalname || '').split('.').pop() || 'jpg';
+  const photoMetadata = { kind: 'sazon_recipe_photo', recipeId: recipe._id, userId: req.user._id };
+  const compressed = await compressImage({
+    buffer: req.file.buffer,
+    filename: `sazon-recipe-${recipe._id}-${Date.now()}.${ext}`,
+    contentType: req.file.mimetype,
+    metadata: photoMetadata,
+  });
   const fileId = await new Promise((resolve, reject) => {
-    const stream = bucket.openUploadStream(`sazon-recipe-${recipe._id}-${Date.now()}.${ext}`, {
-      contentType: req.file.mimetype,
-      metadata: { kind: 'sazon_recipe_photo', recipeId: recipe._id, userId: req.user._id },
+    const stream = bucket.openUploadStream(compressed.filename, {
+      contentType: compressed.contentType,
+      metadata: photoMetadata,
     });
     stream.on('finish', () => resolve(stream.id));
     stream.on('error', reject);
-    stream.end(req.file.buffer);
+    stream.end(compressed.buffer);
   });
   if (recipe.photoFileId) {
     try { await bucket.delete(new mongoose.Types.ObjectId(recipe.photoFileId)); } catch (_) {}
   }
   recipe.photoFileId = fileId;
-  recipe.photoContentType = req.file.mimetype;
+  recipe.photoContentType = compressed.contentType;
   recipe.photoIsCoachUpload = true; // overrides any static book photo
   await recipe.save();
   return { data: await sazon.serializeCoachRecipe(recipe.toObject()) };
